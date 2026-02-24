@@ -1,4 +1,4 @@
-import pygame
+import pygame, math
 from queue import Queue, Empty as EmptyException
 from warnings import warn
 from threading import Thread
@@ -30,6 +30,8 @@ class IPC:
 
 	pen_thickness = 10
 
+	interpolate_strokes = False
+
 def fetch_input() -> None:
 	"""
 	Continually reads STDIN to receive input draw data. Each line is a directive.
@@ -38,12 +40,14 @@ def fetch_input() -> None:
 	a '^' to mark the beginning of a line and ending with a '$' to mark the end.
 	Anything in angle brackets is an argument.
 	Commands:
-		^RESET$			- clears the canvas of all draws
 		^STOP$			- quits the plotter
-		^COLOR<code>$	- sets pen to any valid pygame color `code`, e.g. #1BEEF1
+		^RESET$			- clears the canvas of all draws
+		^COLOR<code>$	- sets pen to any valid pygame color `code`, e.g. #1BEEF1 (default #000000)
 		^PENUP$			- stop drawing
-		^PENDOWN$		- start drawing
-		^WEIGHT<num>$	- change pen radius
+		^PENDOWN$		- start drawing (default)
+		^WEIGHT<num>$	- change pen radius (default 10)
+		^INTON$			- turn on interpolation
+		^INTOFF$		- turn off interpolation (default)
 		^<x>,<y>$		- go to (`x`, `y`) coordinate
 	"""
 	global IPC
@@ -75,6 +79,14 @@ def fetch_input() -> None:
 		elif data == "PENDOWN":
 			print("Received command PENDOWN")
 			IPC.should_draw = True
+
+		elif data == "INTON":
+			print("Received command INTON")
+			IPC.interpolate_strokes = True
+
+		elif data == "INTOFF":
+			print("Received command INTOFF")
+			IPC.interpolate_strokes = False
 
 		elif data.startswith("COLOR"):
 			print("Received command COLOR")
@@ -133,7 +145,7 @@ def transform_draw_coord(x: int, y: int) -> pygame.Vector2:
 	)
 
 # Used ONLY in draw_frame to remember cursor location
-LAST_DRAW_LOCATION = DRAWDOMAIN # default is center
+LAST_DRAW_LOCATION = None
 
 inversionMaskImage = pygame.Surface((CURSOR_RADIUS, CURSOR_RADIUS), pygame.SRCALPHA)
 pygame.draw.circle(inversionMaskImage, (255, 255, 255), inversionMaskImage.get_rect().center, inversionMaskImage.get_width()//2)
@@ -153,9 +165,31 @@ def draw_frame(screen, draw_surface, cursor):
 	# Initially I wrote this to block, but we can't block draw thread because then
 	# the screen won't refresh. So we have to poll queue
 	if IPC.draw_queue.qsize():
-		LAST_DRAW_LOCATION = IPC.draw_queue.get()
+		draw_pos = IPC.draw_queue.get()
 		if IPC.should_draw:
-			pygame.draw.circle(draw_surface, IPC.pen_color, LAST_DRAW_LOCATION, IPC.pen_thickness)
+
+			if IPC.interpolate_strokes and LAST_DRAW_LOCATION:
+				# Interpolate by drawing circles along the line connecting the two points
+				posx, posy = LAST_DRAW_LOCATION
+
+				deltax = draw_pos[0] - posx
+				deltay = draw_pos[1] - posy
+
+				interpolate_length = math.sqrt(deltax * deltax + deltay * deltay)
+				# 1.5 chosen arbitrarily for smoothness; I don't know why the int call is needed
+				interpolation_count = int(interpolate_length * 1.8 // IPC.pen_thickness)
+
+				dx = deltax / interpolation_count
+				dy = deltay / interpolation_count
+
+				for i in range(interpolation_count):
+					pygame.draw.circle(draw_surface, IPC.pen_color, (posx, posy), IPC.pen_thickness)
+					posx += dx
+					posy += dy
+
+			pygame.draw.circle(draw_surface, IPC.pen_color, draw_pos, IPC.pen_thickness)
+
+		LAST_DRAW_LOCATION = draw_pos
 	
 
 	# Render the draw surface
@@ -163,19 +197,20 @@ def draw_frame(screen, draw_surface, cursor):
 	screen.blit(transformed_draw_surf, (0, 0))
 
 	# Render the cursor as a circle that inverts an area on the screen
-	cursor_loc = (
-		LAST_DRAW_LOCATION[0] * SCREEN_SIZE[0] / (2 * X_MAX),
-		LAST_DRAW_LOCATION[1] * SCREEN_SIZE[1] / (2 * Y_MAX)
-	)
+	if LAST_DRAW_LOCATION:
+		cursor_loc = (
+			LAST_DRAW_LOCATION[0] * SCREEN_SIZE[0] / (2 * X_MAX),
+			LAST_DRAW_LOCATION[1] * SCREEN_SIZE[1] / (2 * Y_MAX)
+		)
 
-	# https://stackoverflow.com/questions/78532738#78534477
-	cursor_rect_area = pygame.Rect(cursor_loc, (0, 0)).inflate(inversionMaskImage.get_size())
-	areaRect = pygame.Rect((cursor_rect_area.x, cursor_rect_area.y), inversionMask.get_size())
-	clipRect = areaRect.clip(transformed_draw_surf.get_rect())
-	area_inverted = inversionMask.copy()
-	area_inverted.blit(transformed_draw_surf.subsurface(clipRect), (clipRect.x - areaRect.x, clipRect.y - areaRect.y), special_flags = pygame.BLEND_SUB)
+		# https://stackoverflow.com/questions/78532738#78534477
+		cursor_rect_area = pygame.Rect(cursor_loc, (0, 0)).inflate(inversionMaskImage.get_size())
+		areaRect = pygame.Rect((cursor_rect_area.x, cursor_rect_area.y), inversionMask.get_size())
+		clipRect = areaRect.clip(transformed_draw_surf.get_rect())
+		area_inverted = inversionMask.copy()
+		area_inverted.blit(transformed_draw_surf.subsurface(clipRect), (clipRect.x - areaRect.x, clipRect.y - areaRect.y), special_flags = pygame.BLEND_SUB)
 
-	screen.blit(area_inverted, cursor_rect_area)
+		screen.blit(area_inverted, cursor_rect_area)
 
 	pygame.display.flip()
 
