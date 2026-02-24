@@ -13,5 +13,3 @@ A pygame window will open, you can move it around or whatever. If it changes siz
 # Features
 - Basic drawing of points
 - TODO: if the IMU is not able to output points fast enough, add interpolation
-- TODO: command to adjust stroke weight
-- TODO: render a cursor instead of drawing when pen is up
