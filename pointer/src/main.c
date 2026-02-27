@@ -102,7 +102,7 @@ int init() {
 }
 
 __attribute__((noreturn))
-int main() {
+void main_() {
 	const int status = init();
 
 	if (status != 0) {

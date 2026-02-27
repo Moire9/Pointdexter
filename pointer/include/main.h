@@ -3,4 +3,6 @@
 
 #include "compile_flags.h"
 
+__attribute__((noreturn)) void main_();
+
 #endif //POINTER_MAIN_H
