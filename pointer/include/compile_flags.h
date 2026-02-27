@@ -27,4 +27,9 @@
 #define SKIP_CALIB 1
 #endif
 
+// -DEBUG_LEDS
+#ifdef EBUG_LEDS
+#define DEBUG_LEDS 1
+#endif
+
 #endif //POINTER_COMPILE_FLAGS_H
