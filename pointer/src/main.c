@@ -7,7 +7,7 @@
 #include <Buttons.h>
 
 #include <IMU.h>
-#include <Ping.h>
+#include <distance_sensor.h>
 #include <LED.h>
 
 #define HISTORY_SIZE 16
@@ -31,7 +31,7 @@ void main_loop() {
 		const double heading = imu_heading(), pitch = imu_pitch(), roll = imu_roll();
 
 
-		dist_history[idx] = PING_GetDistance();
+		dist_history[idx] = distance_sensor_mm();
 		idx = (idx + 1) & (HISTORY_SIZE - 1);
 		if (idx == 0) done_collecting = true;
 
@@ -84,7 +84,7 @@ int init() {
 			"Compile options: " __OPTIONS__ "\r\n"
 			"\n");
 
-	if (PING_Init() != SUCCESS) {
+	if (distance_sensor_init() != SUCCESS) {
 		LOG("\r\nInit failure for ping sensor\r\n");
 		return 3;
 	}

@@ -1,4 +1,4 @@
-#include "Ping.h"
+#include "distance_sensor.h"
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -15,7 +15,7 @@ extern uint8_t MX_TIM3_Init();
 extern uint8_t MX_TIM5_Init();
 
 
-char PING_Init() {
+char distance_sensor_init() {
 	BOARD_Init(); // for good measure
 
 	// ====== IO INIT ======
@@ -123,11 +123,11 @@ void TIM3_IRQHandler(void) {
 /**
  * @return distance in mm
  */
-unsigned int PING_GetDistance() {
-	return time_of_flight * 0.1806 - 6.1135;
+unsigned int distance_sensor_mm() {
+	return (unsigned int)(time_of_flight * 0.1806 - 6.1135);
 }
 
 /**
  * @return time of flight in uSec
  */
-unsigned int PING_GetTimeofFlight() { return time_of_flight; }
+unsigned int distance_sensor_us() { return time_of_flight; }
