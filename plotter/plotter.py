@@ -1,4 +1,4 @@
-import pygame, math, serial, sys
+import pygame, math, serial, sys, math
 from queue import Queue, Empty as EmptyException
 from warnings import warn
 from threading import Thread
@@ -26,7 +26,7 @@ class IPC:
 	command_reset_canvas = False
 
 	# is the pen down?
-	should_draw = True
+	should_draw = False
 
 	pen_color = pygame.Color("#000000")
 
@@ -34,23 +34,37 @@ class IPC:
 
 	interpolate_strokes = False
 
-	last_attitude_data = ""
+	class Calibration:
+		# TODO: handle calibration state better
+		lcal = False
+		rcal = False
+
+		# ping sensor units lol
+		# lateral: distance in the screen from the center
+		# depth: distance of the calibration point from the sensor (used for calculating beta)
+		left_lateral  = 0
+		left_depth    = 0
+		right_lateral = 0
+		right_depth   = 0
+
 
 def fetch_input() -> None:
 	"""
 	Continually reads STDIN to receive input draw data. Each line is a directive.
 	If the line exactly matches a command string, that command is executed.
-	Commands: (anything in angle brackets is an argument)
+	Commands: (anything in backticks is an argument)
 		STOP			- quits the plotter
 		RESET			- clears the canvas of all draws
-		COLOR<code>		- sets pen to any valid pygame color `code`, e.g. #1BEEF1 (default #000000)
+		COLOR`code`		- sets pen to any valid pygame color `code`, e.g. #1BEEF1 (default #000000)
 		PENUP			- stop drawing
 		PENDOWN			- start drawing (default)
-		WEIGHT<num>		- change pen radius (default 10)
+		WEIGHT`num`		- change pen radius (default 10)
 		INTON			- turn on interpolation
 		INTOFF			- turn off interpolation (default)
-		:<x>,<y>		- go to (`x`, `y`) coordinate
-		~<h>,<p>,<d>	- go to coordinate as calculated by `h`eading, `p`itch, and `d`istance
+		:`x`,`y`		- go to (`x`, `y`) coordinate
+		~`h`,`p`,`d`	- go to coordinate as calculated by `h`eading, `p`itch, and `d`istance
+		<`h`,`p`,`d`	- calibrate LEFT  with these parameters
+		>`h`,`p`,`d`	- calibrate RIGHT with these parameters
 	"""
 	global IPC
 
@@ -72,7 +86,10 @@ def fetch_input() -> None:
 			continue
 
 		else:
-			if data == "STOP":
+			if not data:
+				print("Ignoring empty data") # this is probably unreachable
+
+			elif data == "STOP":
 				print("Received command STOP")
 				IPC.plotter_running = False
 				break
@@ -114,7 +131,7 @@ def fetch_input() -> None:
 				except ValueError:
 					warn(f"Invalid number '{data[6:]}'")
 
-			elif data.startswith(":"):
+			elif data[0] == ":":
 				split = data[1:].split(",")
 				if len(split) != 2:
 					warn(f"Discarding invalid coordinate pair '{data[1:]}'")
@@ -124,24 +141,65 @@ def fetch_input() -> None:
 					x = int(split[0])
 					y = int(split[1])
 				except ValueError: # I can't believe that this is the best way to do this
-					warn(f"Discarding invalid integers {split.join(', ')}")
+					warn(f"Discarding invalid integers {', '.join(split)}")
 				
 				IPC.draw_queue.put(transform_draw_coord(x, y))
 
-			elif data.startswith("~"):
+			elif data[0] == "~" or data[0] == "<" or data[0] == ">":
 				split = data[1:].split(",")
 				if len(split) != 3:
 					warn(f"Discarding invalid attitude '{data[1:]}'")
 					continue
 
-				try:
-					h = float(split[0])
-					p = float(split[1])
-					d = float(split[2])
-				except ValueError: # I can't believe that this is the best way to do this
-					warn(f"Discarding invalid floats {split.join(', ')}")
+				# ang = lambda a: (a + math.pi) % (2 * math.pi) - math.pi
 
-				print(f"Got attitude: ({h}, {p}), {d}\r")
+				try: # convert [0, 360] to [-180, 180]
+					h = (float(split[0]) + math.pi) % (2 * math.pi) - math.pi
+					p = (float(split[1]) + math.pi) % (2 * math.pi) - math.pi
+					d =  int (split[2])
+				except ValueError: # I can't believe that this is the best way to do this
+					warn(f"Discarding invalid floats {', '.join(split)}")
+
+				LEFT_CALIBRATE = data[0] == "<"
+				RIGHT_CALIBRATE = data[0] == ">"
+
+				beta = 0 # screen angle offset relative to 0
+				
+				theta = h
+				delta = math.pi / 2 - beta
+				alpha = math.pi / 2 + beta - theta
+
+				D = d / math.sin(delta)
+
+				d_z = D * math.sin(alpha)
+
+				# positive or negative distance away from the origin along the screen, in units
+				T = D * math.sin(theta)
+
+
+				if LEFT_CALIBRATE:
+					IPC.Calibration.left_lateral = T
+					IPC.Calibration.lcal = True
+
+				if RIGHT_CALIBRATE:
+					IPC.Calibration.right_lateral = T
+					IPC.Calibration.rcal = True
+
+
+				print(("LEFT CALIBRATION" if LEFT_CALIBRATE else "RIGHT CALIBRATION" if RIGHT_CALIBRATE else "Got attitude") +
+					f": ({math.degrees(h):+9.4f}, {math.degrees(p):+9.4f}), {d:3d}")
+
+
+				if IPC.Calibration.lcal and IPC.Calibration.rcal:					
+					screen_radius = (abs(IPC.Calibration.left_lateral) + abs(IPC.Calibration.right_lateral)) / 2
+
+					ratio_along = T / screen_radius
+					X = X_MAX * ratio_along
+
+
+					IPC.draw_queue.put(transform_draw_coord(X, 0))
+					print(f"T = {T:3.0f}, d_z = {d_z:3.0f}, alpha = {math.degrees(alpha):+9.4f}; "
+						+ f"X = {X}")
 
 			else:
 				warn(f"Discarding incomprehensible input '{data}'")
@@ -194,7 +252,7 @@ def draw_frame(screen, draw_surface, cursor):
 
 	# Initially I wrote this to block, but we can't block draw thread because then
 	# the screen won't refresh. So we have to poll queue
-	if IPC.draw_queue.qsize():
+	while IPC.draw_queue.qsize():
 		draw_pos = IPC.draw_queue.get()
 		if IPC.should_draw:
 
