@@ -1,17 +1,19 @@
-import pygame, math
+import pygame, math, serial, sys
 from queue import Queue, Empty as EmptyException
 from warnings import warn
 from threading import Thread
 
-SCREEN_SIZE = (1920, 1080) # default screen size doesn't matter to me because I tile
+SCREEN_SIZE = (800, 800) # default screen size doesn't matter to me because I tile
 DRAWDOMAIN = (400, 400) # +- X,Y bounds of draw commands (actual size is 4x this box with origin at center)
 X_MAX, Y_MAX = DRAWDOMAIN
 CURSOR_RADIUS = 8 # SCREEN PIXELS
+SERIAL_DEVICE = sys.stdin
 
 class IPC:
 	"""
 	Holds data for the threads to communicate with each other.
 	"""
+
 	draw_queue = Queue() # transformed draw data
 
 	# set to false to stop the input fetch thread
@@ -32,89 +34,117 @@ class IPC:
 
 	interpolate_strokes = False
 
+	last_attitude_data = ""
+
 def fetch_input() -> None:
 	"""
 	Continually reads STDIN to receive input draw data. Each line is a directive.
 	If the line exactly matches a command string, that command is executed.
-	For the sake of clarity, I will write out the commands and inputs starting with
-	a '^' to mark the beginning of a line and ending with a '$' to mark the end.
-	Anything in angle brackets is an argument.
-	Commands:
-		^STOP$			- quits the plotter
-		^RESET$			- clears the canvas of all draws
-		^COLOR<code>$	- sets pen to any valid pygame color `code`, e.g. #1BEEF1 (default #000000)
-		^PENUP$			- stop drawing
-		^PENDOWN$		- start drawing (default)
-		^WEIGHT<num>$	- change pen radius (default 10)
-		^INTON$			- turn on interpolation
-		^INTOFF$		- turn off interpolation (default)
-		^<x>,<y>$		- go to (`x`, `y`) coordinate
+	Commands: (anything in angle brackets is an argument)
+		STOP			- quits the plotter
+		RESET			- clears the canvas of all draws
+		COLOR<code>		- sets pen to any valid pygame color `code`, e.g. #1BEEF1 (default #000000)
+		PENUP			- stop drawing
+		PENDOWN			- start drawing (default)
+		WEIGHT<num>		- change pen radius (default 10)
+		INTON			- turn on interpolation
+		INTOFF			- turn off interpolation (default)
+		:<x>,<y>		- go to (`x`, `y`) coordinate
+		~<h>,<p>,<d>	- go to coordinate as calculated by `h`eading, `p`itch, and `d`istance
 	"""
 	global IPC
 
 	while IPC.input_thread_alive:
 		try:
-			data = input() # blocks
-		except EOFError:
-			print("Got EOF, goodbye")
-			IPC.plotter_running = False
-			break
+			data = SERIAL_DEVICE.readline()
+			if isinstance(data, bytes):
+				data = data.decode("utf-8")
 
-		if data == "STOP":
-			print("Received command STOP")
-			IPC.plotter_running = False
-			break
+			if not data:
+				print("Got EOF, goodbye")
+				IPC.plotter_running = False
+				break
 
-		elif data == "RESET":
-			print("Received command RESET")
-			try: # clear queue
-				while True: IPC.draw_queue.get_nowait()
-			except EmptyException: ...
-			IPC.command_reset_canvas = True
+			data = data.strip()
 
-		elif data == "PENUP":
-			print("Received command PENUP")
-			IPC.should_draw = False
-
-		elif data == "PENDOWN":
-			print("Received command PENDOWN")
-			IPC.should_draw = True
-
-		elif data == "INTON":
-			print("Received command INTON")
-			IPC.interpolate_strokes = True
-
-		elif data == "INTOFF":
-			print("Received command INTOFF")
-			IPC.interpolate_strokes = False
-
-		elif data.startswith("COLOR"):
-			print("Received command COLOR")
-			try:
-				IPC.pen_color = pygame.Color(data[5:])
-			except ValueError:
-				warn(f"Invalid color '{data[5:]}'")
-
-		elif data.startswith("WEIGHT"):
-			print("Received command WEIGHT")
-			try:
-				IPC.pen_thickness = int(data[6:])
-			except ValueError:
-				warn(f"Invalid number '{data[6:]}'")
+		except Exception as e:
+			print(f"Ignoring input error {e}")
+			continue
 
 		else:
-			split = data.split(",")
-			if len(split) != 2:
-				warn(f"Discarding incomprehensible input '{data}'")
-				continue
+			if data == "STOP":
+				print("Received command STOP")
+				IPC.plotter_running = False
+				break
 
-			try:
-				x = int(split[0])
-				y = int(split[1])
-			except ValueError: # I can't believe that this is the best way to do this
-				warn(f"Discarding invalid integer pair '{data}'")
-			
-			IPC.draw_queue.put(transform_draw_coord(x, y))
+			elif data == "RESET":
+				print("Received command RESET")
+				try: # clear queue
+					while True: IPC.draw_queue.get_nowait()
+				except EmptyException: ...
+				IPC.command_reset_canvas = True
+
+			elif data == "PENUP":
+				print("Received command PENUP")
+				IPC.should_draw = False
+
+			elif data == "PENDOWN":
+				print("Received command PENDOWN")
+				IPC.should_draw = True
+
+			elif data == "INTON":
+				print("Received command INTON")
+				IPC.interpolate_strokes = True
+
+			elif data == "INTOFF":
+				print("Received command INTOFF")
+				IPC.interpolate_strokes = False
+
+			elif data.startswith("COLOR"):
+				print("Received command COLOR")
+				try:
+					IPC.pen_color = pygame.Color(data[5:])
+				except ValueError:
+					warn(f"Invalid color '{data[5:]}'")
+
+			elif data.startswith("WEIGHT"):
+				print("Received command WEIGHT")
+				try:
+					IPC.pen_thickness = int(data[6:])
+				except ValueError:
+					warn(f"Invalid number '{data[6:]}'")
+
+			elif data.startswith(":"):
+				split = data[1:].split(",")
+				if len(split) != 2:
+					warn(f"Discarding invalid coordinate pair '{data[1:]}'")
+					continue
+
+				try:
+					x = int(split[0])
+					y = int(split[1])
+				except ValueError: # I can't believe that this is the best way to do this
+					warn(f"Discarding invalid integers {split.join(', ')}")
+				
+				IPC.draw_queue.put(transform_draw_coord(x, y))
+
+			elif data.startswith("~"):
+				split = data[1:].split(",")
+				if len(split) != 3:
+					warn(f"Discarding invalid attitude '{data[1:]}'")
+					continue
+
+				try:
+					h = float(split[0])
+					p = float(split[1])
+					d = float(split[2])
+				except ValueError: # I can't believe that this is the best way to do this
+					warn(f"Discarding invalid floats {split.join(', ')}")
+
+				print(f"Got attitude: ({h}, {p}), {d}\r")
+
+			else:
+				warn(f"Discarding incomprehensible input '{data}'")
 
 # Continually scans stdin and reads data into `draw_queue`
 fetch_input_job = Thread(target=fetch_input, name="Read_STDIN", daemon=True)
@@ -212,6 +242,9 @@ def draw_frame(screen, draw_surface, cursor):
 
 		screen.blit(area_inverted, cursor_rect_area)
 
+	# text_surface = font.render(IPC.last_attitude_data, True, "black") # True -> antialias
+	# screen.blit(text_surface, (0, 0))
+
 	pygame.display.flip()
 
 
@@ -220,6 +253,12 @@ def main(): # block until completion
 	
 	# INIT
 	pygame.init()
+
+	# fonts have been broken in pygame for a year bruh
+	# pygame.font.init()
+	# font = pygame.font.SysFont("Hack", 30)
+
+
 	fetch_input_job.start()
 
 	screen = pygame.display.set_mode(SCREEN_SIZE, pygame.RESIZABLE)
@@ -240,10 +279,10 @@ def main(): # block until completion
 	while IPC.plotter_running:
 		for event in pygame.event.get():
 			if event.type == pygame.QUIT:
-				break
+				IPC.plotter_running = False
 			if event.type == pygame.KEYDOWN:
 				if event.key == pygame.K_ESCAPE:
-					break
+					IPC.plotter_running = False
 
 			if event.type == pygame.VIDEORESIZE: # user dragged corner or something
 				SCREEN_SIZE = (event.w, event.h)
@@ -254,9 +293,17 @@ def main(): # block until completion
 
 		draw_frame(screen, draw_surface, cursor_surface)
 
-		clock.tick(30) # limit FPS
+		try:
+			clock.tick(30) # limit FPS
+		except KeyboardInterrupt:
+			IPC.plotter_running = False
 
 	IPC.input_thread_alive = False
 
 if __name__ == "__main__":
+	if len(sys.argv) == 2: # else it is stdin
+		SERIAL_DEVICE = serial.Serial(sys.argv[1], 115200)
+		print(f"Reading input from {SERIAL_DEVICE}")
+
 	main()
+	pygame.quit()
