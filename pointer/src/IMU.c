@@ -6,6 +6,7 @@
 #include <BOARD.h>
 
 #include "BNO055_fields.h"
+#include "LED.h"
 
 #define READ(addr) I2C_ReadRegister(BNO055_ADDRESS_A, addr)
 
@@ -53,9 +54,13 @@ int imu_init() {
 	// Delaying to ensure that successive programs do not glitch the sensor.
 	HAL_Delay(1000);
 
+	LED_Set(0b10101010);
+
 	/** Resets the device (ds 3.2) */
 	WRITE(BNO055_SYS_TRIGGER_ADDR, 0b00100000);
 	HAL_Delay(1000);
+
+	LED_Set(0b01010101);
 
 	// ================================ START IN PAGE 0 ================================
 
@@ -152,9 +157,11 @@ int imu_init() {
 	// Set units
 	WRITE(BNO055_UNIT_SEL_ADDR, BNO055_UNITS_CONFIG);
 
+	LED_Set(0);
 
 	while (true) {
 		const uint8_t post_status = READ(BNO055_SELFTEST_RESULT_ADDR) & 0b00001111;
+		LED_Or(post_status);
 
 		LOG("Waiting for self-test... [%d%d%d%d]\r",
 			post_status & 0b00001000 >> 3, post_status & 0b00000100 >> 2,
@@ -164,15 +171,19 @@ int imu_init() {
 	}
 	LOG("\r\n");
 
+	LED_Set(0xFF);
 
 	// Set operation mode to NDOF
 	WRITE(BNO055_OPR_MODE_ADDR, OPERATION_MODE_NDOF);
 
 	HAL_Delay(30);
 
+	LED_Set(0);
+
 #ifndef SKIP_CALIB
 	while (true) { // see ds 3.10
 		const uint8_t status = I2C_ReadRegister(BNO055_ADDRESS_A, BNO055_CALIB_STAT_ADDR);
+		LED_Or(status);
 
 #ifdef FAST_CALIB
 		LOG("Waiting for calibration... [%d%d]\r",
@@ -192,6 +203,8 @@ int imu_init() {
 #endif
 
 	LOG("\n\nInitialization complete!\r\n");
+
+	LED_Set(0);
 
 	return SUCCESS;
 }

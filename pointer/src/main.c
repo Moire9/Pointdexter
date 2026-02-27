@@ -65,10 +65,15 @@ void main_loop() {
 	}
 }
 
-int main() {
+int init() {
 	if (BOARD_Init() != SUCCESS) {
 		LOG("\r\nInit failure for board (you probably can't see this message)\r\n");
 		return 1;
+	}
+
+	if (LED_Init() != SUCCESS) {
+		LOG("\r\nInit failure for LEDs\r\n");
+		return 2;
 	}
 
 	LOG("\r\n\n"
@@ -81,21 +86,33 @@ int main() {
 
 	if (PING_Init() != SUCCESS) {
 		LOG("\r\nInit failure for ping sensor\r\n");
-		return 1;
+		return 3;
 	}
+
+	Buttons_Init();
+
+	LED_Set(0xFF);
 
 	if (imu_init() != SUCCESS) {
 		LOG("\r\nInit failure for IMU sensor\r\n");
-		return 1;
+		return 4;
 	}
-#ifdef DEBUG_LEDS
-	if (LED_Init() != SUCCESS) {
-		LOG("\r\nInit failure for LEDs\r\n");
-		return 1;
-	}
-#endif
 
-	Buttons_Init();
+	return 0;
+}
+
+__attribute__((noreturn))
+int main() {
+	const int status = init();
+
+	if (status != 0) {
+		while (true) {
+			LED_Set(0);
+			HAL_Delay(200);
+			LED_Set(1 << status);
+			HAL_Delay(800);
+		}
+	}
 
 	main_loop();
 }
