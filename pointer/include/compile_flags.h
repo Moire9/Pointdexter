@@ -4,7 +4,7 @@
 #define POINTER_COMPILE_FLAGS_H
 
 // -DEBUG: Human-readable mode: not to be used with plotter
-#ifdef EBUG
+#ifdef EBUG_LOGS
 #define DEBUG 1
 #define LOG(...) printf(__VA_ARGS__)
 #else
