@@ -4,7 +4,11 @@
 #include <stdbool.h>
 
 #include <BOARD.h>
+#include <Buttons.h>
+
 #include <IMU.h>
+#include <Ping.h>
+#include <LED.h>
 
 #define HISTORY_SIZE 16
 #if (HISTORY_SIZE != 1) && (HISTORY_SIZE & (HISTORY_SIZE - 1))
@@ -12,49 +16,60 @@
 #endif
 
 __attribute__((noreturn))
-void log_orientation() {
+void main_loop() {
+	uint16_t loops_until_next_button_press_allowed = 0;
+
 	int_fast16_t idx = 0;
-	double heading_history[HISTORY_SIZE] = {},
-		pitch_history[HISTORY_SIZE] = {},
-		roll_history[HISTORY_SIZE] = {};
+	unsigned int dist_history[HISTORY_SIZE] = {};
 
 	bool done_collecting = false;
 
 	// ReSharper disable once CppDFAEndlessLoop
 	while (1) {
+		if (loops_until_next_button_press_allowed > 0) loops_until_next_button_press_allowed--;
+
 		const double heading = imu_heading(), pitch = imu_pitch(), roll = imu_roll();
 
-		heading_history[idx] = heading;
-		pitch_history[idx] = pitch;
-		roll_history[idx] = roll;
+
+		dist_history[idx] = PING_GetDistance();
 		idx = (idx + 1) & (HISTORY_SIZE - 1);
 		if (idx == 0) done_collecting = true;
 
-		double heading_avg = 0, pitch_avg = 0, roll_avg = 0;
+		unsigned int dist_avg = 0;
 		for (int i = 0; i < HISTORY_SIZE; i++) {
-			heading_avg += heading_history[i];
-			pitch_avg += pitch_history[i];
-			roll_avg += roll_history[i];
+			dist_avg += dist_history[i];
 		}
 		if (done_collecting) {
-			heading_avg /= HISTORY_SIZE;
-			pitch_avg /= HISTORY_SIZE;
-			roll_avg /= HISTORY_SIZE;
+			dist_avg /= HISTORY_SIZE;
 		} else {
-			heading_avg /= idx;
-			pitch_avg /= idx;
-			roll_avg /= idx;
+			dist_avg /= idx;
 		}
 
-		if (done_collecting)
-			printf("\rFacing: (%+5f, %+5f, %+5f)        ", heading_avg, pitch_avg, roll_avg);
-		else
-			printf("\rFacing: (%+5f, %+5f, %+5f) %4d", heading_avg, pitch_avg, roll_avg, idx);
+#ifdef DEBUG
+		LOG("\r(%+5f, %+5f, %+5f), %5d", heading, pitch, roll, dist_avg);
+#else
+		// BTN4:
+		if ((~BUTTON_STATES()) & 0b1000 && loops_until_next_button_press_allowed == 0) {
+			LED_Set(0b00000001);
+			printf(">%+5f,%+5f,%d\r\n", heading, pitch, dist_avg);
+			loops_until_next_button_press_allowed = 32;
+		} else if ((~BUTTON_STATES()) & 0b001 && loops_until_next_button_press_allowed == 0) {
+			LED_Set(0b10000000);
+			printf("<%+5f,%+5f,%d\r\n", heading, pitch, dist_avg);
+			loops_until_next_button_press_allowed = 32;
+		} else printf("~%+5f,%+5f,%d\r\n", heading, pitch, dist_avg);
+#endif
+
+		HAL_Delay(30 /* ms */);
+		LED_Set(0);
 	}
 }
 
 int main() {
-	BOARD_Init();
+	if (BOARD_Init() != SUCCESS) {
+		LOG("\r\nInit failure for board (you probably can't see this message)\r\n");
+		return 1;
+	}
 
 	LOG("\r\n\n"
 			"================ STM32 INIT ================\r\n"
@@ -64,7 +79,23 @@ int main() {
 			"Compile options: " __OPTIONS__ "\r\n"
 			"\n");
 
-	if (imu_init() != SUCCESS) return 1;
+	if (PING_Init() != SUCCESS) {
+		LOG("\r\nInit failure for ping sensor\r\n");
+		return 1;
+	}
 
-	log_orientation();
+	if (imu_init() != SUCCESS) {
+		LOG("\r\nInit failure for IMU sensor\r\n");
+		return 1;
+	}
+#ifdef DEBUG_LEDS
+	if (LED_Init() != SUCCESS) {
+		LOG("\r\nInit failure for LEDs\r\n");
+		return 1;
+	}
+#endif
+
+	Buttons_Init();
+
+	main_loop();
 }
