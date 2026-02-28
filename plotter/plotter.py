@@ -1,13 +1,18 @@
-import pygame, math, serial, sys, math
+import pygame, serial, sys, math, time
 from queue import Queue, Empty as EmptyException
 from warnings import warn
 from threading import Thread
 
 SCREEN_SIZE = (800, 800) # default screen size doesn't matter to me because I tile
-DRAWDOMAIN = (400, 400) # +- X,Y bounds of draw commands (actual size is 4x this box with origin at center)
-X_MAX, Y_MAX = DRAWDOMAIN
+DRAW_X_RADIUS = 400 # bounds of draw commands; maximum is +- this
+DRAW_Y_RADIUS = 400
 CURSOR_RADIUS = 8 # SCREEN PIXELS
-SERIAL_DEVICE = sys.stdin
+INPUT_STREAM = sys.stdin
+
+class _CalState:
+	# level = 0 # 0 = uncalibrated, 1 = partial, 2 = full
+	lat   = 0 # distance between screen center and edge
+	dist  = 0 # distance from screen edge to the device
 
 class IPC:
 	"""
@@ -16,121 +21,105 @@ class IPC:
 
 	draw_queue = Queue() # transformed draw data
 
-	# set to false to stop the input fetch thread
-	input_thread_alive = True
+	class Signal:
+		"""
+		Variables representing interthread signals
+		"""
+		fetch_input = True
+		run = True
 
-	# set to false to stop the plotter
-	plotter_running = True
+		# set to true to reset the canvas; will be set back to false
+		reset_canvas = False
 
-	# set to true to reset the canvas; will be set back to false
-	command_reset_canvas = False
-
-	# is the pen down?
-	should_draw = False
-
-	pen_color = pygame.Color("#000000")
-
-	pen_thickness = 10
-
-	interpolate_strokes = False
+	class Pen:
+		should_draw = False
+		color = pygame.Color("#000000")
+		radius = 10
+		interpolate = False
 
 	class Calibration:
-		# TODO: handle calibration state better
-		lcal = False
-		rcal = False
+		full = False # set to true once we calculate all variables such as beta
+		calibrated = set()
+		L = _CalState()
+		R = _CalState()
+		C = _CalState() # need to know center to calculate beta
+		beta = 0
 
-		# ping sensor units lol
-		# lateral: distance in the screen from the center
-		# depth: distance of the calibration point from the sensor (used for calculating beta)
-		left_lateral  = 0
-		left_depth    = 0
-		right_lateral = 0
-		right_depth   = 0
-
-
-def fetch_input() -> None:
+def input_loop() -> None:
+	# noinspection SpellCheckingInspection
 	"""
-	Continually reads STDIN to receive input draw data. Each line is a directive.
-	If the line exactly matches a command string, that command is executed.
-	Commands: (anything in backticks is an argument)
-		STOP			- quits the plotter
-		RESET			- clears the canvas of all draws
-		COLOR`code`		- sets pen to any valid pygame color `code`, e.g. #1BEEF1 (default #000000)
-		PENUP			- stop drawing
-		PENDOWN			- start drawing (default)
-		WEIGHT`num`		- change pen radius (default 10)
-		INTON			- turn on interpolation
-		INTOFF			- turn off interpolation (default)
-		:`x`,`y`		- go to (`x`, `y`) coordinate
-		~`h`,`p`,`d`	- go to coordinate as calculated by `h`eading, `p`itch, and `d`istance
-		<`h`,`p`,`d`	- calibrate LEFT  with these parameters
-		>`h`,`p`,`d`	- calibrate RIGHT with these parameters
-	"""
-	global IPC
+        Continually reads STDIN to receive input draw data. Each line is a directive.
+        If the line exactly matches a command string, that command is executed.
+        Commands: (anything in backticks is an argument)
+            STOP			- quits the plotter
+            RESET			- clears the canvas of all draws
+            COLOR`code`		- sets pen to any valid pygame color `code`, e.g. #1BEEF1 (default #000000)
+            PENUP			- stop drawing
+            PENDOWN			- start drawing (default)
+            WEIGHT`num`		- change pen radius (default 10)
+            INTON			- turn on interpolation
+            INTOFF			- turn off interpolation (default)
+            :`x`,`y`		- go to (`x`, `y`) coordinate
+            ~`h`,`p`,`d`	- go to coordinate as calculated by `h`eading, `p`itch, and `d`istance
+            <`h`,`p`,`d`	- calibrate LEFT  with these parameters
+            >`h`,`p`,`d`	- calibrate RIGHT with these parameters
+        """
 
-	while IPC.input_thread_alive:
+	while IPC.Signal.fetch_input:
 		try:
-			data = SERIAL_DEVICE.readline()
+			data = INPUT_STREAM.readline()
 			if isinstance(data, bytes):
 				data = data.decode("utf-8")
 
 			if not data:
 				print("Got EOF, goodbye")
-				IPC.plotter_running = False
+				IPC.Signal.run = False
 				break
 
 			data = data.strip()
 
 		except Exception as e:
 			print(f"Ignoring input error {e}")
+			time.sleep(0.5)
 			continue
 
 		else:
 			if not data:
 				print("Ignoring empty data") # this is probably unreachable
-
 			elif data == "STOP":
 				print("Received command STOP")
-				IPC.plotter_running = False
+				IPC.Signal.run = False
 				break
-
 			elif data == "RESET":
 				print("Received command RESET")
 				try: # clear queue
 					while True: IPC.draw_queue.get_nowait()
 				except EmptyException: ...
-				IPC.command_reset_canvas = True
-
+				IPC.Signal.reset_canvas = True
 			elif data == "PENUP":
 				print("Received command PENUP")
-				IPC.should_draw = False
-
+				IPC.Pen.should_draw = False
 			elif data == "PENDOWN":
 				print("Received command PENDOWN")
-				IPC.should_draw = True
-
+				IPC.Pen.should_draw = True
 			elif data == "INTON":
 				print("Received command INTON")
-				IPC.interpolate_strokes = True
-
+				IPC.Pen.interpolate = True
 			elif data == "INTOFF":
 				print("Received command INTOFF")
-				IPC.interpolate_strokes = False
-
+				IPC.Pen.interpolate = False
 			elif data.startswith("COLOR"):
 				print("Received command COLOR")
 				try:
-					IPC.pen_color = pygame.Color(data[5:])
+					IPC.Pen.color = pygame.Color(data[5:])
 				except ValueError:
 					warn(f"Invalid color '{data[5:]}'")
-
 			elif data.startswith("WEIGHT"):
 				print("Received command WEIGHT")
 				try:
-					IPC.pen_thickness = int(data[6:])
+					IPC.Pen.radius = int(data[6:])
 				except ValueError:
 					warn(f"Invalid number '{data[6:]}'")
-
 			elif data[0] == ":":
 				split = data[1:].split(",")
 				if len(split) != 2:
@@ -142,94 +131,103 @@ def fetch_input() -> None:
 					y = int(split[1])
 				except ValueError: # I can't believe that this is the best way to do this
 					warn(f"Discarding invalid integers {', '.join(split)}")
-				
-				IPC.draw_queue.put(transform_draw_coord(x, y))
-
+				else:
+					IPC.draw_queue.put(transform_draw_coord(x, y))
 			elif data[0] == "~" or data[0] == "<" or data[0] == ">":
 				split = data[1:].split(",")
 				if len(split) != 3:
 					warn(f"Discarding invalid attitude '{data[1:]}'")
 					continue
 
-				# ang = lambda a: (a + math.pi) % (2 * math.pi) - math.pi
-
 				try: # convert [0, 360] to [-180, 180]
-					h = (float(split[0]) + math.pi) % (2 * math.pi) - math.pi
-					p = (float(split[1]) + math.pi) % (2 * math.pi) - math.pi
-					d =  int (split[2])
+					heading = (float(split[0]) + math.pi) % (2 * math.pi) - math.pi
+					pitch   = (float(split[1]) + math.pi) % (2 * math.pi) - math.pi
+					distance =  int (split[2])
 				except ValueError: # I can't believe that this is the best way to do this
 					warn(f"Discarding invalid floats {', '.join(split)}")
+				else:
+					do_l_cal = data[0] == "<"
+					do_r_cal = data[0] == ">"
+					calculate_beta = False
 
-				LEFT_CALIBRATE = data[0] == "<"
-				RIGHT_CALIBRATE = data[0] == ">"
+					beta = 0 # screen angle offset relative to 0
 
-				beta = 0 # screen angle offset relative to 0
-				
-				theta = h
-				delta = math.pi / 2 - beta
-				alpha = math.pi / 2 + beta - theta
+					# theta, delta, and alpha are the angles of the triangle that traces the line
+					# projected out of the sensor, the line from the sensor to the center of the
+					# screen, and the section of screen subtended by the two.
 
-				D = d / math.sin(delta)
+					# angle relative to our defined 0-point
+					theta = heading
+					# the third angle
+					delta = math.pi / 2 - beta
+					# screen incidence angle of pointer
+					alpha = math.pi / 2 + beta - theta
 
-				d_z = D * math.sin(alpha)
+					# law of sines
+					los = distance / math.sin(delta)
 
-				# positive or negative distance away from the origin along the screen, in units
-				T = D * math.sin(theta)
+					d_z = los * math.sin(alpha)
 
-
-				if LEFT_CALIBRATE:
-					IPC.Calibration.left_lateral = T
-					IPC.Calibration.lcal = True
-
-				if RIGHT_CALIBRATE:
-					IPC.Calibration.right_lateral = T
-					IPC.Calibration.rcal = True
-
-
-				print(("LEFT CALIBRATION" if LEFT_CALIBRATE else "RIGHT CALIBRATION" if RIGHT_CALIBRATE else "Got attitude") +
-					f": ({math.degrees(h):+9.4f}, {math.degrees(p):+9.4f}), {d:3d}")
+					# positive or negative distance away from the origin along the screen, in units
+					lateral_dist = los * math.sin(theta)
 
 
-				if IPC.Calibration.lcal and IPC.Calibration.rcal:					
-					screen_radius = (abs(IPC.Calibration.left_lateral) + abs(IPC.Calibration.right_lateral)) / 2
+					if do_l_cal:
+						IPC.Calibration.calibrated.add("L")
 
-					ratio_along = T / screen_radius
-					X = X_MAX * ratio_along
+						IPC.Calibration.L.lat = lateral_dist
+						IPC.Calibration.L.dist = distance
+
+					if do_r_cal:
+						IPC.Calibration.calibrated.add("R")
+
+						IPC.Calibration.R.lat = lateral_dist
+						IPC.Calibration.R.dist = distance
 
 
-					IPC.draw_queue.put(transform_draw_coord(X, 0))
-					print(f"T = {T:3.0f}, d_z = {d_z:3.0f}, alpha = {math.degrees(alpha):+9.4f}; "
-						+ f"X = {X}")
+					print(("LEFT CALIBRATION" if do_l_cal else "RIGHT CALIBRATION" if do_r_cal else "Got attitude") +
+						f": ({math.degrees(heading):+9.4f}, {math.degrees(pitch):+9.4f}), {distance:3d}")
+
+
+					if len(IPC.Calibration.calibrated) == 2:
+						screen_radius = (abs(IPC.Calibration.L.lat) + abs(IPC.Calibration.R.lat)) / 2
+
+						ratio_along = lateral_dist / screen_radius
+						x_draw_domain = DRAW_X_RADIUS * ratio_along
+
+						IPC.draw_queue.put(transform_draw_coord(x_draw_domain, 0))
+						print(f"T = {lateral_dist:3.0f}, d_z = {d_z:3.0f}, alpha = {math.degrees(alpha):+9.4f}; "
+							+ f"X = {x_draw_domain}")
 
 			else:
 				warn(f"Discarding incomprehensible input '{data}'")
 
 # Continually scans stdin and reads data into `draw_queue`
-fetch_input_job = Thread(target=fetch_input, name="Read_STDIN", daemon=True)
+input_loop_job = Thread(target=input_loop, name="Read_STDIN", daemon=True)
 
-def transform_draw_coord(x: int, y: int) -> pygame.Vector2:
+def transform_draw_coord(x: int | float, y: int | float) -> pygame.Vector2:
 	"""
-	Transforms a coordinate from the "draw space" defined by DRAWDOMAIN into the
+	Transforms a coordinate from the "draw space" defined by the radii vars into the
 	"canvas space". Draw space is [-DIM, DIM). Canvas space is [0, 2DIM).
 	"""
 
-	if x < -X_MAX:
+	if x < -DRAW_X_RADIUS:
 		warn(f"Restraining OOB coordinate ({x}, {y})")
-		x = -X_MAX
-	elif x >= X_MAX:
+		x = -DRAW_X_RADIUS
+	elif x >= DRAW_X_RADIUS:
 		warn(f"Restraining OOB coordinate ({x}, {y})")
-		x = X_MAX - 1
+		x = DRAW_X_RADIUS - 1
 
-	if y < -Y_MAX:
+	if y < -DRAW_Y_RADIUS:
 		warn(f"Restraining OOB coordinate ({x}, {y})")
-		y = -Y_MAX
-	elif y >= Y_MAX:
+		y = -DRAW_Y_RADIUS
+	elif y >= DRAW_Y_RADIUS:
 		warn(f"Restraining OOB coordinate ({x}, {y})")
-		y = Y_MAX - 1
+		y = DRAW_Y_RADIUS - 1
 
 	return pygame.Vector2(
-		x + X_MAX,
-		y + Y_MAX
+		x + DRAW_X_RADIUS,
+		y + DRAW_Y_RADIUS
 	)
 
 # Used ONLY in draw_frame to remember cursor location
@@ -239,24 +237,24 @@ inversionMaskImage = pygame.Surface((CURSOR_RADIUS, CURSOR_RADIUS), pygame.SRCAL
 pygame.draw.circle(inversionMaskImage, (255, 255, 255), inversionMaskImage.get_rect().center, inversionMaskImage.get_width()//2)
 inversionMask = pygame.mask.from_surface(inversionMaskImage).to_surface(setcolor=(255, 255, 255, 255), unsetcolor=(0, 0, 0, 0))
 
-def draw_frame(screen, draw_surface, cursor):
+def draw_frame(screen, draw_surface):
 	"""
 	Draws one frame to the screen. This method should never block.
 	"""
-	global IPC, SCREEN_SIZE, LAST_DRAW_LOCATION
+	global SCREEN_SIZE, LAST_DRAW_LOCATION
 
 	# handle canvas reset
-	if IPC.command_reset_canvas:
-		IPC.command_reset_canvas = False
+	if IPC.Signal.reset_canvas:
+		IPC.Signal.reset_canvas = False
 		draw_surface.fill("white")
 
 	# Initially I wrote this to block, but we can't block draw thread because then
 	# the screen won't refresh. So we have to poll queue
 	while IPC.draw_queue.qsize():
 		draw_pos = IPC.draw_queue.get()
-		if IPC.should_draw:
+		if IPC.Pen.should_draw:
 
-			if IPC.interpolate_strokes and LAST_DRAW_LOCATION:
+			if IPC.Pen.interpolate and LAST_DRAW_LOCATION:
 				# Interpolate by drawing circles along the line connecting the two points
 				posx, posy = LAST_DRAW_LOCATION
 
@@ -265,20 +263,20 @@ def draw_frame(screen, draw_surface, cursor):
 
 				interpolate_length = math.sqrt(deltax * deltax + deltay * deltay)
 				# 1.5 chosen arbitrarily for smoothness; I don't know why the int call is needed
-				interpolation_count = int(interpolate_length * 1.8 // IPC.pen_thickness)
+				interpolation_count = int(interpolate_length * 1.8 // IPC.Pen.radius)
 
 				dx = deltax / interpolation_count
 				dy = deltay / interpolation_count
 
 				for i in range(interpolation_count):
-					pygame.draw.circle(draw_surface, IPC.pen_color, (posx, posy), IPC.pen_thickness)
+					pygame.draw.circle(draw_surface, IPC.Pen.color, (posx, posy), IPC.Pen.radius)
 					posx += dx
 					posy += dy
 
-			pygame.draw.circle(draw_surface, IPC.pen_color, draw_pos, IPC.pen_thickness)
+			pygame.draw.circle(draw_surface, IPC.Pen.color, draw_pos, IPC.Pen.radius)
 
 		LAST_DRAW_LOCATION = draw_pos
-	
+
 
 	# Render the draw surface
 	transformed_draw_surf = pygame.transform.scale(draw_surface, SCREEN_SIZE)
@@ -287,16 +285,16 @@ def draw_frame(screen, draw_surface, cursor):
 	# Render the cursor as a circle that inverts an area on the screen
 	if LAST_DRAW_LOCATION:
 		cursor_loc = (
-			LAST_DRAW_LOCATION[0] * SCREEN_SIZE[0] / (2 * X_MAX),
-			LAST_DRAW_LOCATION[1] * SCREEN_SIZE[1] / (2 * Y_MAX)
+			LAST_DRAW_LOCATION[0] * SCREEN_SIZE[0] / (2 * DRAW_X_RADIUS),
+			LAST_DRAW_LOCATION[1] * SCREEN_SIZE[1] / (2 * DRAW_Y_RADIUS)
 		)
 
 		# https://stackoverflow.com/questions/78532738#78534477
 		cursor_rect_area = pygame.Rect(cursor_loc, (0, 0)).inflate(inversionMaskImage.get_size())
-		areaRect = pygame.Rect((cursor_rect_area.x, cursor_rect_area.y), inversionMask.get_size())
-		clipRect = areaRect.clip(transformed_draw_surf.get_rect())
+		area_rect = pygame.Rect((cursor_rect_area.x, cursor_rect_area.y), inversionMask.get_size())
+		clip_rect = area_rect.clip(transformed_draw_surf.get_rect())
 		area_inverted = inversionMask.copy()
-		area_inverted.blit(transformed_draw_surf.subsurface(clipRect), (clipRect.x - areaRect.x, clipRect.y - areaRect.y), special_flags = pygame.BLEND_SUB)
+		area_inverted.blit(transformed_draw_surf.subsurface(clip_rect), (clip_rect.x - area_rect.x, clip_rect.y - area_rect.y), special_flags = pygame.BLEND_SUB)
 
 		screen.blit(area_inverted, cursor_rect_area)
 
@@ -307,8 +305,8 @@ def draw_frame(screen, draw_surface, cursor):
 
 
 def main(): # block until completion
-	global SCREEN_SIZE, IPC
-	
+	global SCREEN_SIZE
+
 	# INIT
 	pygame.init()
 
@@ -317,7 +315,7 @@ def main(): # block until completion
 	# font = pygame.font.SysFont("Hack", 30)
 
 
-	fetch_input_job.start()
+	input_loop_job.start()
 
 	screen = pygame.display.set_mode(SCREEN_SIZE, pygame.RESIZABLE)
 	screen.fill("white")
@@ -327,20 +325,16 @@ def main(): # block until completion
 
 	clock = pygame.time.Clock()
 
-	draw_surface = pygame.surface.Surface((DRAWDOMAIN[0] * 2, DRAWDOMAIN[1] * 2))
+	draw_surface = pygame.surface.Surface((DRAW_X_RADIUS * 2, DRAW_Y_RADIUS * 2))
 	draw_surface.fill("white")
 
-	cursor_surface = pygame.surface.Surface((2 * (CURSOR_RADIUS + 1), 2 * (CURSOR_RADIUS + 1)), pygame.SRCALPHA)
-	cursor_surface.fill("#00000000") # transparency
-	pygame.draw.circle(cursor_surface, "#FFFFFFFF", (CURSOR_RADIUS, CURSOR_RADIUS), CURSOR_RADIUS)
-
-	while IPC.plotter_running:
+	while IPC.Signal.run:
 		for event in pygame.event.get():
 			if event.type == pygame.QUIT:
-				IPC.plotter_running = False
+				IPC.Signal.run = False
 			if event.type == pygame.KEYDOWN:
 				if event.key == pygame.K_ESCAPE:
-					IPC.plotter_running = False
+					IPC.Signal.run = False
 
 			if event.type == pygame.VIDEORESIZE: # user dragged corner or something
 				SCREEN_SIZE = (event.w, event.h)
@@ -349,19 +343,19 @@ def main(): # block until completion
 
 				pygame.display.set_mode(SCREEN_SIZE, pygame.RESIZABLE)
 
-		draw_frame(screen, draw_surface, cursor_surface)
+		draw_frame(screen, draw_surface)
 
 		try:
 			clock.tick(30) # limit FPS
 		except KeyboardInterrupt:
-			IPC.plotter_running = False
+			IPC.Signal.run = False
 
-	IPC.input_thread_alive = False
+	IPC.Signal.fetch_input = False
 
 if __name__ == "__main__":
 	if len(sys.argv) == 2: # else it is stdin
-		SERIAL_DEVICE = serial.Serial(sys.argv[1], 115200)
-		print(f"Reading input from {SERIAL_DEVICE}")
+		INPUT_STREAM = serial.Serial(sys.argv[1], 115200)
+		print(f"Reading input from {INPUT_STREAM}")
 
 	main()
 	pygame.quit()
