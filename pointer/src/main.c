@@ -4,11 +4,12 @@
 #include <stdbool.h>
 
 #include <BOARD.h>
-#include <Buttons.h>
 
-#include <IMU.h>
-#include <distance_sensor.h>
-#include <LED.h>
+#include "IMU.h"
+#include "distance_sensor.h"
+#include "LED.h"
+
+#include "button.h"
 
 #define HISTORY_SIZE 16
 #if (HISTORY_SIZE != 1) && (HISTORY_SIZE & (HISTORY_SIZE - 1))
@@ -48,12 +49,11 @@ void main_loop() {
 #ifdef DEBUG
 		LOG("\r(%+5f, %+5f, %+5f), %5d", heading, pitch, roll, dist_avg);
 #else
-		// BTN4:
-		if ((~BUTTON_STATES()) & 0b1000 && loops_until_next_button_press_allowed == 0) {
+		if (BTN4() && loops_until_next_button_press_allowed == 0) {
 			LED_Set(0b00000001);
 			printf(">%+5f,%+5f,%d\r\n", heading, pitch, dist_avg);
 			loops_until_next_button_press_allowed = 32;
-		} else if ((~BUTTON_STATES()) & 0b001 && loops_until_next_button_press_allowed == 0) {
+		} else if (BTN1() && loops_until_next_button_press_allowed == 0) {
 			LED_Set(0b10000000);
 			printf("<%+5f,%+5f,%d\r\n", heading, pitch, dist_avg);
 			loops_until_next_button_press_allowed = 32;
@@ -89,7 +89,7 @@ int init() {
 		return 3;
 	}
 
-	Buttons_Init();
+	button_init();
 
 	LED_Set(0xFF);
 
