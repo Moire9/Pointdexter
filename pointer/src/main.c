@@ -49,11 +49,11 @@ void main_loop() {
 #ifdef DEBUG
 		LOG("\r(%+5f, %+5f, %+5f), %5d", heading, pitch, roll, dist_avg);
 #else
-		if (BTN4() && loops_until_next_button_press_allowed == 0) {
+		if (BTN4 && loops_until_next_button_press_allowed == 0) {
 			LED_Set(0b00000001);
 			printf(">%+5f,%+5f,%d\r\n", heading, pitch, dist_avg);
 			loops_until_next_button_press_allowed = 32;
-		} else if (BTN1() && loops_until_next_button_press_allowed == 0) {
+		} else if (BTN1 && loops_until_next_button_press_allowed == 0) {
 			LED_Set(0b10000000);
 			printf("<%+5f,%+5f,%d\r\n", heading, pitch, dist_avg);
 			loops_until_next_button_press_allowed = 32;

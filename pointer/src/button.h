@@ -1,14 +1,14 @@
 #ifndef POINTER_BUTTON_H
 #define POINTER_BUTTON_H
 
-#include "BOARD.h"
+#include "common.h"
 
 // Buttons are inverted for some reason
-#define BTN1() (HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_4) == GPIO_PIN_RESET)
-#define BTN2() (HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_5) == GPIO_PIN_RESET)
-#define BTN3() (HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_6) == GPIO_PIN_RESET)
-#define BTN4() (HAL_GPIO_ReadPin(GPIOD, GPIO_PIN_4) == GPIO_PIN_RESET)
-#define BUTTONS() (BTN1() | BTN2() >> 1 | BTN3() >> 2 | BTN4() >> 3)
+#define BTN1 !READ_PIN(C, 4)
+#define BTN2 !READ_PIN(C, 5)
+#define BTN3 !READ_PIN(C, 6)
+#define BTN4 !READ_PIN(D, 4)
+#define BUTTONS (BTN1 | BTN2 >> 1 | BTN3 >> 2 | BTN4 >> 3)
 
 void button_init();
 

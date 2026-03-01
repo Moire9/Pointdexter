@@ -16,7 +16,7 @@ uint8_t LED_Get();
 uint8_t LED_Set(uint8_t);
 uint8_t LED_And(uint8_t);
 uint8_t LED_Or(uint8_t);
-// uint8_t LED_Xor(uint8_t);
+uint8_t LED_Xor(uint8_t);
 
 
 #endif //POINTER_LED_H

@@ -6,6 +6,7 @@
 #include <BOARD.h>
 
 #include "BNO055_fields.h"
+#include "common.h"
 #include "LED.h"
 
 #define READ(addr) I2C_ReadRegister(BNO055_ADDRESS_A, addr)
@@ -42,9 +43,9 @@ int imu_init() {
 	};
 	HAL_GPIO_Init(GPIOC, &PC6_init);
 
-	HAL_GPIO_WritePin(GPIOC, GPIO_PIN_6, GPIO_PIN_RESET);
+	WRITE_PIN(C, 6, false);
 	HAL_Delay(10); // wait 10ms, in theory we only need to wait 20ns
-	HAL_GPIO_WritePin(GPIOC, GPIO_PIN_6, GPIO_PIN_SET);
+	WRITE_PIN(C, 6, true);
 
 	if (I2C_Init() != SUCCESS) {
 		LOG("\r\nFAILED! Generic I2C initialization error\r\n");

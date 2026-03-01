@@ -5,6 +5,7 @@
 #include <stdio.h>
 
 #include "BOARD.h"
+#include "common.h"
 #include "Timers.h"
 #include "stm32f4xx_hal.h"
 #include "stm32f411xe.h"
@@ -79,7 +80,7 @@ void EXTI9_5_IRQHandler(void) {
 
 		if (waiting_for_bounce) {
 			// Start (or stop) counting
-			if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_5) == GPIO_PIN_SET) {
+			if (READ_PIN(B, 5)) {
 				pulse_high_time = Timers_GetMicroSeconds();
 			} else {
 				// Measure distance between now and when it was high
@@ -104,9 +105,9 @@ void TIM3_IRQHandler(void) {
 			// Call this function again in 10us, which will trigger the other case of this if
 			Timers_ConfigTimer(&htim3, 83, 10);
 
-			HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8, GPIO_PIN_SET);
+			WRITE_PIN(B, 8, true);
 		} else { // 10us is over, time to go low and wait for bounce
-			HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8, GPIO_PIN_RESET);
+			WRITE_PIN(B, 8, false);
 
 			waiting_for_bounce = true;
 			pulse_high_time = 0;
