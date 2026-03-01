@@ -8,8 +8,7 @@
 #include "IMU.h"
 #include "distance_sensor.h"
 #include "LED.h"
-
-#include "button.h"
+#include "input.h"
 
 #define HISTORY_SIZE 16
 #if (HISTORY_SIZE != 1) && (HISTORY_SIZE & (HISTORY_SIZE - 1))
@@ -91,7 +90,7 @@ int init() {
 		return 3;
 	}
 
-	button_init();
+	input_init();
 
 	LED_Set(0xFF);
 
@@ -110,9 +109,9 @@ void main_() {
 	if (status != 0) {
 		while (true) {
 			LED_Set(0);
-			HAL_Delay(200);
+			HAL_Delay(300);
 			LED_Set(1 << status);
-			HAL_Delay(800);
+			HAL_Delay(700);
 		}
 	}
 
