@@ -6,13 +6,19 @@ from threading import Thread
 SCREEN_SIZE = (800, 800) # default screen size doesn't matter to me because I tile
 DRAW_X_RADIUS = 400 # bounds of draw commands; maximum is +- this
 DRAW_Y_RADIUS = 400
-CURSOR_RADIUS = 8 # SCREEN PIXELS
+CURSOR_RADIUS = 24 # SCREEN PIXELS
 INPUT_STREAM = sys.stdin
+PI = math.pi
+DISABLE_GRAPHICS = False
 
 class _CalState:
 	# level = 0 # 0 = uncalibrated, 1 = partial, 2 = full
-	lat   = 0 # distance between screen center and edge
-	dist  = 0 # distance from screen edge to the device
+	# lat    = 0 # lateral distance between screen center and edge
+	# vert   = 0 # vertical ~~~~
+	dist   = 0 # distance from screen edge to the pointer
+	hangle = 0 # heading angle relative to 0-point at the time of calibration
+	pangle = 0 # pitch ~~~~
+	alpha  = 0 # intersection angle of "pointer line" with screen; (0, 180), left side is typically >90deg
 
 class IPC:
 	"""
@@ -37,33 +43,38 @@ class IPC:
 		radius = 10
 		interpolate = False
 
-	class Calibration:
-		full = False # set to true once we calculate all variables such as beta
+	class Cal:
+		done = False # set to true once we calculate all variables such as beta
 		calibrated = set()
-		L = _CalState()
-		R = _CalState()
-		C = _CalState() # need to know center to calculate beta
-		beta = 0
+		LT = _CalState()
+		RT = _CalState()
+		# RB = _CalState()
+		# LB = _CalState()
+		screen_width = 0
+		screen_height = 0
+		beta_l = 0
+		beta_v = 0
+
+		map = {"LT": LT, "RT": RT}#, "RB": RB, "LB": LB}
 
 def input_loop() -> None:
 	# noinspection SpellCheckingInspection
 	"""
-        Continually reads STDIN to receive input draw data. Each line is a directive.
-        If the line exactly matches a command string, that command is executed.
-        Commands: (anything in backticks is an argument)
-            STOP			- quits the plotter
-            RESET			- clears the canvas of all draws
-            COLOR`code`		- sets pen to any valid pygame color `code`, e.g. #1BEEF1 (default #000000)
-            PENUP			- stop drawing
-            PENDOWN			- start drawing (default)
-            WEIGHT`num`		- change pen radius (default 10)
-            INTON			- turn on interpolation
-            INTOFF			- turn off interpolation (default)
-            :`x`,`y`		- go to (`x`, `y`) coordinate
-            ~`h`,`p`,`d`	- go to coordinate as calculated by `h`eading, `p`itch, and `d`istance
-            <`h`,`p`,`d`	- calibrate LEFT  with these parameters
-            >`h`,`p`,`d`	- calibrate RIGHT with these parameters
-        """
+	Continually reads STDIN to receive input draw data. Each line is a directive.
+	If the line exactly matches a command string, that command is executed.
+	Commands: (anything in backticks is an argument)
+		STOP				- quits the plotter
+		CLEAR				- clears the canvas of all draws
+		COLOR`code`			- sets pen to any valid pygame color `code`, e.g. #1BEEF1 (default #000000)
+		PENUP				- stop drawing
+		PENDOWN				- start drawing (default)
+		WEIGHT`num`			- change pen radius (default 10)
+		INTON				- turn on interpolation
+		INTOFF				- turn off interpolation (default)
+		:`x`,`y`			- go to (`x`, `y`) coordinate
+		~`h`,`p`,`d`		- go to coordinate as calculated by `h`eading, `p`itch, and `d`istance
+		=`c`,`h`,`p`,`d`	- calibrate direction `c` (in {LT, RT, LB, RB}) with these parameters
+	"""
 
 	while IPC.Signal.fetch_input:
 		try:
@@ -77,130 +88,226 @@ def input_loop() -> None:
 				break
 
 			data = data.strip()
-
 		except Exception as e:
-			print(f"Ignoring input error {e}")
+			print(f"Ignoring input error_sas {e}")
 			time.sleep(0.5)
 			continue
 
-		else:
-			if not data:
-				print("Ignoring empty data") # this is probably unreachable
-			elif data == "STOP":
-				print("Received command STOP")
-				IPC.Signal.run = False
-				break
-			elif data == "RESET":
-				print("Received command RESET")
-				try: # clear queue
-					while True: IPC.draw_queue.get_nowait()
-				except EmptyException: ...
-				IPC.Signal.reset_canvas = True
-			elif data == "PENUP":
-				print("Received command PENUP")
-				IPC.Pen.should_draw = False
-			elif data == "PENDOWN":
-				print("Received command PENDOWN")
-				IPC.Pen.should_draw = True
-			elif data == "INTON":
-				print("Received command INTON")
-				IPC.Pen.interpolate = True
-			elif data == "INTOFF":
-				print("Received command INTOFF")
-				IPC.Pen.interpolate = False
-			elif data.startswith("COLOR"):
-				print("Received command COLOR")
-				try:
-					IPC.Pen.color = pygame.Color(data[5:])
-				except ValueError:
-					warn(f"Invalid color '{data[5:]}'")
-			elif data.startswith("WEIGHT"):
-				print("Received command WEIGHT")
-				try:
-					IPC.Pen.radius = int(data[6:])
-				except ValueError:
-					warn(f"Invalid number '{data[6:]}'")
-			elif data[0] == ":":
-				split = data[1:].split(",")
-				if len(split) != 2:
-					warn(f"Discarding invalid coordinate pair '{data[1:]}'")
-					continue
+		if not data:
+			print("Ignoring empty data") # this is probably unreachable
+		elif data == "STOP":
+			print("Received command STOP")
+			IPC.Signal.run = False
+			break
+		elif data == "CLEAR":
+			print("Received command CLEAR")
+			try: # clear queue
+				while True: IPC.draw_queue.get_nowait()
+			except EmptyException: ...
+			IPC.Signal.reset_canvas = True
+		elif data == "PENUP":
+			print("Received command PENUP")
+			IPC.Pen.should_draw = False
+		elif data == "PENDOWN":
+			print("Received command PENDOWN")
+			IPC.Pen.should_draw = True
+		elif data == "INTON":
+			print("Received command INTON")
+			IPC.Pen.interpolate = True
+		elif data == "INTOFF":
+			print("Received command INTOFF")
+			IPC.Pen.interpolate = False
+		elif data.startswith("COLOR"):
+			print("Received command COLOR")
+			try:
+				IPC.Pen.color = pygame.Color(data[5:])
+			except ValueError:
+				warn(f"Invalid color '{data[5:]}'")
+		elif data.startswith("WEIGHT"):
+			print("Received command WEIGHT")
+			try:
+				IPC.Pen.radius = int(data[6:])
+			except ValueError:
+				warn(f"Invalid number '{data[6:]}'")
+		elif data[0] == ":":
+			split = data[1:].split(",")
+			if len(split) != 2:
+				warn(f"Discarding invalid coordinate pair '{data[1:]}'")
+				continue
 
-				try:
-					x = int(split[0])
-					y = int(split[1])
-				except ValueError: # I can't believe that this is the best way to do this
-					warn(f"Discarding invalid integers {', '.join(split)}")
-				else:
-					IPC.draw_queue.put(transform_draw_coord(x, y))
-			elif data[0] == "~" or data[0] == "<" or data[0] == ">":
-				split = data[1:].split(",")
-				if len(split) != 3:
-					warn(f"Discarding invalid attitude '{data[1:]}'")
-					continue
-
-				try: # convert [0, 360] to [-180, 180]
-					heading = (float(split[0]) + math.pi) % (2 * math.pi) - math.pi
-					pitch   = (float(split[1]) + math.pi) % (2 * math.pi) - math.pi
-					distance =  int (split[2])
-				except ValueError: # I can't believe that this is the best way to do this
-					warn(f"Discarding invalid floats {', '.join(split)}")
-				else:
-					do_l_cal = data[0] == "<"
-					do_r_cal = data[0] == ">"
-					calculate_beta = False
-
-					beta = 0 # screen angle offset relative to 0
-
-					# theta, delta, and alpha are the angles of the triangle that traces the line
-					# projected out of the sensor, the line from the sensor to the center of the
-					# screen, and the section of screen subtended by the two.
-
-					# angle relative to our defined 0-point
-					theta = heading
-					# the third angle
-					delta = math.pi / 2 - beta
-					# screen incidence angle of pointer
-					alpha = math.pi / 2 + beta - theta
-
-					# law of sines
-					los = distance / math.sin(delta)
-
-					d_z = los * math.sin(alpha)
-
-					# positive or negative distance away from the origin along the screen, in units
-					lateral_dist = los * math.sin(theta)
-
-
-					if do_l_cal:
-						IPC.Calibration.calibrated.add("L")
-
-						IPC.Calibration.L.lat = lateral_dist
-						IPC.Calibration.L.dist = distance
-
-					if do_r_cal:
-						IPC.Calibration.calibrated.add("R")
-
-						IPC.Calibration.R.lat = lateral_dist
-						IPC.Calibration.R.dist = distance
-
-
-					print(("LEFT CALIBRATION" if do_l_cal else "RIGHT CALIBRATION" if do_r_cal else "Got attitude") +
-						f": ({math.degrees(heading):+9.4f}, {math.degrees(pitch):+9.4f}), {distance:3d}")
-
-
-					if len(IPC.Calibration.calibrated) == 2:
-						screen_radius = (abs(IPC.Calibration.L.lat) + abs(IPC.Calibration.R.lat)) / 2
-
-						ratio_along = lateral_dist / screen_radius
-						x_draw_domain = DRAW_X_RADIUS * ratio_along
-
-						IPC.draw_queue.put(transform_draw_coord(x_draw_domain, 0))
-						print(f"T = {lateral_dist:3.0f}, d_z = {d_z:3.0f}, alpha = {math.degrees(alpha):+9.4f}; "
-							+ f"X = {x_draw_domain}")
-
+			try:
+				x = int(split[0])
+				y = int(split[1])
+			except ValueError: # I can't believe that this is the best way to do this
+				warn(f"Discarding invalid integers {', '.join(split)}")
 			else:
-				warn(f"Discarding incomprehensible input '{data}'")
+				IPC.draw_queue.put(transform_draw_coord(x, y))
+		elif data[0] == "=":
+			split = data[1:].split(",")
+			if len(split) != 4:
+				warn(f"Discarding invalid calibration data '{data[1:]}'")
+				continue
+
+			corner = IPC.Cal.map.get(split[0], None)
+
+			if corner is None:
+				warn(f"Discarding invalid calibration corner '{split[0]}'")
+				continue
+
+			try:
+				heading = float(split[1]) # CW (from above) is positive
+				pitch   = float(split[2])
+				distance = int (split[3])
+			except ValueError:
+				warn(f"Discarding invalid floats {', '.join(split[1:])}")
+				continue
+
+			print(f"Calibrate {split[0]}: ({math.degrees(heading):+9.4f}, {math.degrees(pitch):+9.4f}), {distance:3d}")
+
+			corner.dist = distance
+			corner.hangle = heading
+			corner.pangle = pitch
+			IPC.Cal.calibrated.add(split[0])
+
+			# TODO: ensure that this works for combinations of positive & negative values of gamma_L, gamma_R
+			if len(IPC.Cal.calibrated) == len(IPC.Cal.map):
+				# We can now calculate screen geometry
+				IPC.Cal.done = True
+
+				gamma_l = IPC.Cal.LT.hangle # typically negative
+				gamma_r = IPC.Cal.RT.hangle # typically positive
+				screen_arclength = abs(gamma_r - gamma_l)
+				d_l = IPC.Cal.LT.dist
+				d_r = IPC.Cal.RT.dist
+				screen_width = math.sqrt(d_l * d_l + d_r * d_r - 2 * d_l * d_r * math.cos(screen_arclength))
+
+				los = screen_width / math.sin(screen_arclength)
+				alpha_r = math.asin(d_l / los)
+				# We measure alpha from the "negative side" (side with a lower heading) of the projected ray
+				# So for the left side of the triangle we calculate its supplement (the angle "inside" the tri)
+				alpha_l_sup = math.asin(d_r / los)
+
+				# The angle that would be made with the screen from a 0 degree projected ray
+				# alpha_z = abs(gamma_r) + alpha_r
+				beta = PI/2 - gamma_r - alpha_r
+
+				IPC.Cal.beta_l = beta
+				IPC.Cal.screen_width = screen_width
+
+				print(f"""Calibrated.
+	width = {screen_width}
+	gamma = {math.degrees(screen_arclength)}
+	a_l = {math.degrees(PI - alpha_l_sup)}
+	a_r = {math.degrees(alpha_r)}
+	beta = {math.degrees(beta)}""")
+
+				# Calculate individual corner geometry:
+				IPC.Cal.LT.alpha = PI - alpha_l_sup
+
+				# law of sines to calculate length of the sides of the screen relative to the 0-degree
+				# intersection point. could be negative if 0-deg heading does not intersect the screen
+				# los = IPC.Cal.LT.dist / math.sin(alpha_z)
+
+				# signed distance from the origin along the screen, in units
+				# IPC.Cal.LT.lat = los * math.sin(IPC.Cal.LT.hangle) # typically negative
+
+				IPC.Cal.RT.alpha = alpha_r
+				# los = IPC.Cal.RT.dist / math.sin(PI - alpha_z)
+				# IPC.Cal.RT.lat = los * math.sin(IPC.Cal.RT.hangle) # typically positive
+
+				print(f"LT: a = {math.degrees(IPC.Cal.LT.alpha)}\n"
+					  f"RT: a = {math.degrees(IPC.Cal.RT.alpha)}")
+
+		elif data[0] == "~":
+			split = data[1:].split(",")
+			if len(split) != 3:
+				warn(f"Discarding invalid attitude '{data[1:]}'")
+				continue
+
+			try: # angle constraining is now done on IMU
+				heading = float(split[0])
+				pitch   = float(split[1])
+				distance = int (split[2])
+			except ValueError: # I can't believe that this is the best way to do this
+				warn(f"Discarding invalid floats {', '.join(split)}")
+				continue
+
+			if IPC.Cal.done:
+				theta_l = heading - IPC.Cal.LT.hangle
+				theta_r = IPC.Cal.RT.hangle - heading
+
+				# distance from device to edge of screen
+				lt_dist = IPC.Cal.LT.dist
+				rt_dist = IPC.Cal.RT.dist
+
+				# planar distance from respective edge to point on screen, scaled by overall width; [0, 1]
+				dist_l_sas = math.sqrt(lt_dist * lt_dist + distance * distance - 2 * lt_dist * distance * math.cos(theta_l)) / IPC.Cal.screen_width
+				dist_r_sas = math.sqrt(rt_dist * rt_dist + distance * distance - 2 * rt_dist * distance * math.cos(theta_r)) / IPC.Cal.screen_width
+				error_sas = dist_l_sas + dist_r_sas - 1
+
+				adjusted_dist_sas = dist_l_sas / (error_sas + 1)
+
+				if adjusted_dist_sas < 0:
+					print("Adjusting negative X SAS distance")
+					adjusted_dist_sas = 0
+				elif adjusted_dist_sas > 1:
+					print("Adjusting overhigh X SAS distance")
+					adjusted_dist_sas = 1
+
+				# scaled distance instead calculated by law of sines
+				dist_l_aas = math.sin(theta_l) / math.sin(PI - IPC.Cal.LT.alpha) * distance / IPC.Cal.screen_width
+				dist_r_aas = math.sin(theta_r) / math.sin(     IPC.Cal.RT.alpha) * distance / IPC.Cal.screen_width
+				error_aas = dist_l_aas + dist_r_aas - 1
+
+				adjusted_dist_aas = dist_l_aas / (error_aas + 1)
+
+				if adjusted_dist_aas < 0:
+					print("Adjusting negative X AAS distance")
+					adjusted_dist_aas = 0
+				elif adjusted_dist_aas > 1:
+					print("Adjusting overhigh X AAS distance")
+					adjusted_dist_aas = 1
+
+				distance = adjusted_dist_aas
+
+				IPC.draw_queue.put(pygame.Vector2(distance * 2 * DRAW_X_RADIUS, DRAW_Y_RADIUS))
+
+				print(f"Attitude: heading = {math.degrees(heading)}, {distance = };\n"
+					  f"    {dist_l_sas = }, {dist_r_sas = }, {error_sas = }, {adjusted_dist_sas = }\n"
+					  f"    {dist_l_aas = }, {dist_r_aas = }, {error_aas = }, {adjusted_dist_aas = }")
+
+				"""
+				# gamma, delta, and alpha are the angles of the triangle that traces the line
+				# projected out of the sensor, the line from the sensor to the center of the
+				# screen, and the section of screen subtended by the two.
+
+				# angle relative to our defined 0-point
+				gamma = heading
+				# the third angle
+				delta = PI / 2 - IPC.Cal.beta_l
+				# screen incidence angle of pointer
+				alpha = PI / 2 + IPC.Cal.beta_l - gamma
+
+				# law of sines
+				los = distance / math.sin(delta)
+
+				d_z = los * math.sin(alpha)
+
+				# positive or negative distance away from the origin along the screen, in units
+				lateral_dist = los * math.sin(gamma)
+
+				screen_radius = (abs(IPC.Cal.LT.lat) + abs(IPC.Cal.RT.lat)) / 2
+
+				ratio_along = lateral_dist / screen_radius
+				x_draw_domain = DRAW_X_RADIUS * ratio_along
+
+				IPC.draw_queue.put(transform_draw_coord(x_draw_domain, 0))
+				print(f"T = {lateral_dist:3.0f}, d_z = {d_z:3.0f}, alpha = {math.degrees(alpha):+9.4f}; "
+					+ f"X = {x_draw_domain}")
+				"""
+
+		else:
+			warn(f"Discarding incomprehensible input '{data}'")
 
 # Continually scans stdin and reads data into `draw_queue`
 input_loop_job = Thread(target=input_loop, name="Read_STDIN", daemon=True)
@@ -309,13 +416,20 @@ def main(): # block until completion
 
 	# INIT
 	pygame.init()
+	input_loop_job.start()
+	clock = pygame.time.Clock()
+
+	if DISABLE_GRAPHICS:
+		print("RUNNING HEADLESS, YOU PROBABLY DON'T WANT TO DO THIS")
+		# noinspection PyBroadException
+		try:
+			while IPC.Signal.run: clock.tick(30)
+			IPC.Signal.fetch_input = False
+		except: return
 
 	# fonts have been broken in pygame for a year bruh
 	# pygame.font.init()
 	# font = pygame.font.SysFont("Hack", 30)
-
-
-	input_loop_job.start()
 
 	screen = pygame.display.set_mode(SCREEN_SIZE, pygame.RESIZABLE)
 	screen.fill("white")
@@ -323,7 +437,6 @@ def main(): # block until completion
 	# We have the screen, and two surfaces. The draw surface is transformed into
 	# screen space and copied onto the screen. The cursor is rendered atop that.
 
-	clock = pygame.time.Clock()
 
 	draw_surface = pygame.surface.Surface((DRAW_X_RADIUS * 2, DRAW_Y_RADIUS * 2))
 	draw_surface.fill("white")
