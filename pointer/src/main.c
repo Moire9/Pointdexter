@@ -26,6 +26,7 @@ void main_loop() {
 
 	// ReSharper disable once CppDFAEndlessLoop
 	while (1) {
+		LED_Set(0);
 		if (BTN0) imu_reset_offsets();
 
 		if (loops_until_next_button_press_allowed > 0) loops_until_next_button_press_allowed--;
@@ -50,19 +51,31 @@ void main_loop() {
 #ifdef DEBUG
 		LOG("\r(%+5f, %+5f, %+5f), %5d", heading, pitch, roll, dist_avg);
 #else
-		if (BTN4 && loops_until_next_button_press_allowed == 0) {
-			LED_Set(0b00000001);
-			printf(">%+5f,%+5f,%d\r\n", heading, pitch, dist_avg);
+		const int buttons = BUTTONS >> 1;
+		// Check if exactly one bit of `buttons` is high:
+		if (buttons && (buttons & (buttons - 1)) == 0 && (loops_until_next_button_press_allowed <= 0 || SW2)) {
 			loops_until_next_button_press_allowed = 32;
-		} else if (BTN1 && loops_until_next_button_press_allowed == 0) {
-			LED_Set(0b10000000);
-			printf("<%+5f,%+5f,%d\r\n", heading, pitch, dist_avg);
-			loops_until_next_button_press_allowed = 32;
-		} else printf("~%+5f,%+5f,%d\r\n", heading, pitch, dist_avg);
+			LED_Set(buttons);
+
+			switch (buttons) {
+				case 0b0001: {
+					printf("=LT,%+5f,%+5f,%d\r\n", heading, pitch, dist_avg);
+				} break;
+				case 0b0010: {
+					printf("=RT,%+5f,%+5f,%d\r\n", heading, pitch, dist_avg);
+				} break;
+				case 0b0100: {
+					printf("=RB,%+5f,%+5f,%d\r\n", heading, pitch, dist_avg);
+				} break;
+				case 0b1000: {
+					printf("=LB,%+5f,%+5f,%d\r\n", heading, pitch, dist_avg);
+				} break; default:;
+			}
+		} else if (SW1) printf("~%+5f,%+5f,%d\r\n", heading, pitch, dist_avg);
 #endif
 
-		HAL_Delay(30 /* ms */);
-		LED_Set(0);
+		HAL_Delay(SW2 ? 1000 : 30 /* ms */);
+		LED_Set(0b10000000);
 	}
 }
 
