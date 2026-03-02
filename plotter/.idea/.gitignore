@@ -8,4 +8,7 @@
 /dataSources.local.xml
 # Editor-based HTTP Client requests
 /httpRequests/
+# ^^^^ Default ^^^^
+/dictionaries/
+/codeStyles/
 copilot*.xml
