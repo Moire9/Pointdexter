@@ -27,6 +27,8 @@ void main_loop() {
 
 	// ReSharper disable once CppDFAEndlessLoop
 	while (1) {
+		if (BTN0) imu_reset_offsets();
+
 		if (loops_until_next_button_press_allowed > 0) loops_until_next_button_press_allowed--;
 
 		const double heading = imu_heading(), pitch = imu_pitch(), roll = imu_roll();

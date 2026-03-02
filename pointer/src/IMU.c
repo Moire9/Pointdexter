@@ -9,27 +9,6 @@
 #include "common.h"
 #include "LED.h"
 
-#define READ(addr) I2C_ReadRegister(BNO055_ADDRESS_A, addr)
-
-// #ifdef DEBUG
-#define WRITE(addr, data) if (I2C_WriteReg(BNO055_ADDRESS_A, addr, data) != SUCCESS) { \
-	LOG("(writing " #addr " = " #data ")\r\n"); return ERROR; }
-// #else
-// #define WRITE(addr, data) if (I2C_WriteReg(BNO055_ADDRESS_A, addr, data) != SUCCESS) { return ERROR; }
-// #endif
-
-
-/**
- * Initializes an Inertial Measurement Unit (IMU) using the BNO055 sensor over I2C.
- * This function handles all necessary hardware and sensor configuration, including
- * electrical reset, self-test, calibration, and setting operational modes. It
- * configures the IMU for NDOF (Nine Degrees of Freedom) fusion mode and ensures
- * all required settings are correctly applied before making the IMU operational.
- *
- * @return SUCCESS if the initialization is successful; ERROR if an error occurred
- * during I2C communication, incorrect chip ID, failed self-test, or any other
- * initialization failure.
- */
 int imu_init() {
 	LOG("Initializing IMU...\r\n");
 
@@ -58,7 +37,7 @@ int imu_init() {
 	LED_Set(0b10101010);
 
 	/** Resets the device (ds 3.2) */
-	WRITE(BNO055_SYS_TRIGGER_ADDR, 0b00100000);
+	IMU_WRITE(BNO055_SYS_TRIGGER_ADDR, 0b00100000);
 	HAL_Delay(1000);
 
 	LED_Set(0b01010101);
@@ -66,27 +45,27 @@ int imu_init() {
 	// ================================ START IN PAGE 0 ================================
 
 	// Read chip ID to verify sensor connection.
-	const uint8_t chip_id = READ(BNO055_CHIP_ID_ADDR);
+	const uint8_t chip_id = IMU_READ(BNO055_CHIP_ID_ADDR);
 	if (chip_id != BNO055_ID) {
 		LOG("FAILED! Incorrect chip ID 0x%02X, do you have the right sensor?\r\n", chip_id);
 		return ERROR;
 	}
 
 	// Trigger self-test
-	WRITE(BNO055_SYS_TRIGGER_ADDR, 0b00000001);
+	IMU_WRITE(BNO055_SYS_TRIGGER_ADDR, 0b00000001);
 
-	const uint8_t bootloader_version = READ(BNO055_BL_REV_ID_ADDR);
-	const uint16_t sw_version = READ(BNO055_SW_REV_ID_MSB_ADDR) << 8 | READ(BNO055_SW_REV_ID_LSB_ADDR);
+	const uint8_t bootloader_version = IMU_READ(BNO055_BL_REV_ID_ADDR);
+	const uint16_t sw_version = IMU_READ(BNO055_SW_REV_ID_MSB_ADDR) << 8 | IMU_READ(BNO055_SW_REV_ID_LSB_ADDR);
 
 	// ================================ SET TO PAGE 1 ================================
-	WRITE(BNO055_PAGE_ID_ADDR, 1);
+	IMU_WRITE(BNO055_PAGE_ID_ADDR, 1);
 	HAL_Delay(20);
 
 	LOG("Detected BNO055 (bootloader version = 0x%02X, software version = 0x%04X,\r\n"
 		"id = 0x%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X)\r\n",
-		bootloader_version, sw_version, // unique ID:
-		READ(0x5F), READ(0x5E), READ(0x5D), READ(0x5C), READ(0x5B), READ(0x5A), READ(0x59), READ(0x58),
-		READ(0x57), READ(0x56), READ(0x55), READ(0x54), READ(0x53), READ(0x52), READ(0x51), READ(0x50)
+		bootloader_version, sw_version, /* unique ID: */ IMU_READ(0x5F), IMU_READ(0x5E), IMU_READ(0x5D), IMU_READ(0x5C),
+		IMU_READ(0x5B), IMU_READ(0x5A), IMU_READ(0x59), IMU_READ(0x58), IMU_READ(0x57), IMU_READ(0x56), IMU_READ(0x55),
+		IMU_READ(0x54), IMU_READ(0x53), IMU_READ(0x52), IMU_READ(0x51), IMU_READ(0x50)
 	);
 
 
@@ -149,19 +128,19 @@ int imu_init() {
 	// WRITE(BNO055_ACC_CONFIG, ACC_CONFIG_PARAMS);
 
 	// ================================ SET TO PAGE 0 ================================
-	WRITE(BNO055_PAGE_ID_ADDR, 0);
+	IMU_WRITE(BNO055_PAGE_ID_ADDR, 0);
 	HAL_Delay(20);
 
 	// Set power mode
-	WRITE(BNO055_PWR_MODE_ADDR, POWER_MODE_NORMAL);
+	IMU_WRITE(BNO055_PWR_MODE_ADDR, POWER_MODE_NORMAL);
 
 	// Set units
-	WRITE(BNO055_UNIT_SEL_ADDR, BNO055_UNITS_CONFIG);
+	IMU_WRITE(BNO055_UNIT_SEL_ADDR, BNO055_UNITS_CONFIG);
 
 	LED_Set(0);
 
 	while (true) {
-		const uint8_t post_status = READ(BNO055_SELFTEST_RESULT_ADDR) & 0b00001111;
+		const uint8_t post_status = IMU_READ(BNO055_SELFTEST_RESULT_ADDR) & 0b00001111;
 		LED_Or(post_status);
 
 		LOG("Waiting for self-test... [%d%d%d%d]\r",
@@ -175,7 +154,7 @@ int imu_init() {
 	LED_Set(0xFF);
 
 	// Set operation mode to NDOF
-	WRITE(BNO055_OPR_MODE_ADDR, OPERATION_MODE_NDOF);
+	IMU_WRITE(BNO055_OPR_MODE_ADDR, OPERATION_MODE_NDOF);
 
 	HAL_Delay(30);
 
@@ -210,28 +189,34 @@ int imu_init() {
 	return SUCCESS;
 }
 
-int imu_heading_raw() {
-	return I2C_ReadInt(BNO055_ADDRESS_A, BNO055_EULER_H_LSB_ADDR, 0);
+static double off_h = 0, off_r = 0, off_p = 0;
+
+void imu_reset_offsets() {
+	const double // outline variables to prevent duplicate function calls
+		delta_h = off_h - imu_heading(),
+		delta_r = off_r - imu_roll(),
+		delta_p = off_p - imu_pitch();
+
+	off_h = CONSTRAIN(delta_h);
+	off_r = CONSTRAIN(delta_r);
+	off_p = CONSTRAIN(delta_p);
 }
 
-int imu_roll_raw() {
-	return I2C_ReadInt(BNO055_ADDRESS_A, BNO055_EULER_R_LSB_ADDR, 0);
+int imu_heading_raw() { return I2C_ReadInt(BNO055_ADDRESS_A, BNO055_EULER_H_LSB_ADDR, 0); }
+int imu_roll_raw()    { return I2C_ReadInt(BNO055_ADDRESS_A, BNO055_EULER_R_LSB_ADDR, 0); }
+int imu_pitch_raw()   { return I2C_ReadInt(BNO055_ADDRESS_A, BNO055_EULER_P_LSB_ADDR, 0); }
+
+double imu_heading() {
+	const double scaled = off_h + imu_heading_raw() / (double) BITS_PER_UNIT;
+	return CONSTRAIN(scaled);
 }
 
-int imu_pitch_raw() {
-	return I2C_ReadInt(BNO055_ADDRESS_A, BNO055_EULER_P_LSB_ADDR, 0);
+double imu_roll() {
+	const double scaled = off_r + imu_roll_raw() / (double) BITS_PER_UNIT;
+	return CONSTRAIN(scaled);
 }
 
-#ifdef DEGREE_MODE
-double imu_heading() { return imu_heading_raw() / 16.; }
-double imu_roll() { return imu_roll_raw() / 16.; }
-double imu_pitch() { return imu_pitch_raw() / 16.; }
-#else
-double imu_heading() { return imu_heading_raw() / 900.; }
-double imu_roll() { return imu_roll_raw() / 900.; }
-double imu_pitch() { return imu_pitch_raw() / 900.; }
-#endif
-
-
-#undef WRITE
-#undef READ
+double imu_pitch() {
+	const double scaled = off_p + imu_pitch_raw() / (double) BITS_PER_UNIT;
+	return CONSTRAIN(scaled);
+}
