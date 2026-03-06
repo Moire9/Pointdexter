@@ -1,24 +1,30 @@
-import pygame, serial, sys, math, time
+import math
+
+import pygame, serial, sys, time
+from math import *
 from queue import Queue, Empty as EmptyException
-from warnings import warn
 from threading import Thread
+from warnings import warn
+from enum import Enum
 
 SCREEN_SIZE = (800, 800) # default screen size doesn't matter to me because I tile
 DRAW_X_RADIUS = 400 # bounds of draw commands; maximum is +- this
 DRAW_Y_RADIUS = 400
 CURSOR_RADIUS = 24 # SCREEN PIXELS
 INPUT_STREAM = sys.stdin
-PI = math.pi
+ProjectionMethod = Enum("ProjectionMethod", ("EdgeCosLaw", "EdgeSinLaw", "CenterOffset"))
 DISABLE_GRAPHICS = False
 
 class _CalState:
-	# level = 0 # 0 = uncalibrated, 1 = partial, 2 = full
-	# lat    = 0 # lateral distance between screen center and edge
-	# vert   = 0 # vertical ~~~~
-	dist   = 0 # distance from screen edge to the pointer
+	# Measured properties:
+	dist   = 0 # distance from screen edge to the device
 	hangle = 0 # heading angle relative to 0-point at the time of calibration
 	pangle = 0 # pitch ~~~~
-	alpha  = 0 # intersection angle of "pointer line" with screen; (0, 180), left side is typically >90deg
+	# Calculated:
+	# intersection angle of calibration "pointer line" with screen; (0, 180), left side is typically >90deg
+	alpha     = 0
+	dist_lat  = 0 # planar distance from the center
+	dist_vert = 0 # planar distance from the center
 
 class IPC:
 	"""
@@ -37,6 +43,9 @@ class IPC:
 		# set to true to reset the canvas; will be set back to false
 		reset_canvas = False
 
+	class Settings:
+		projection_method = ProjectionMethod.EdgeSinLaw
+
 	class Pen:
 		should_draw = False
 		color = pygame.Color("#000000")
@@ -45,15 +54,19 @@ class IPC:
 
 	class Cal:
 		done = False # set to true once we calculate all variables such as beta
+		screen_width = 0
+		screen_height = 0
+		beta_l = 0
+		beta_v = 0
+		alpha_center = 0
+		center_distance = 0
+		center_heading_angle = 0
+
 		calibrated = set()
 		LT = _CalState()
 		RT = _CalState()
 		# RB = _CalState()
 		# LB = _CalState()
-		screen_width = 0
-		screen_height = 0
-		beta_l = 0
-		beta_v = 0
 
 		map = {"LT": LT, "RT": RT}#, "RB": RB, "LB": LB}
 
@@ -88,8 +101,8 @@ def input_loop() -> None:
 				break
 
 			data = data.strip()
-		except Exception as e:
-			print(f"Ignoring input error_sas {e}")
+		except Exception as exc:
+			print(f"Ignoring input error_sas {exc}")
 			time.sleep(0.5)
 			continue
 
@@ -122,36 +135,36 @@ def input_loop() -> None:
 			try:
 				IPC.Pen.color = pygame.Color(data[5:])
 			except ValueError:
-				warn(f"Invalid color '{data[5:]}'")
+				print(f"WARNING: Invalid color '{data[5:]}'")
 		elif data.startswith("WEIGHT"):
 			print("Received command WEIGHT")
 			try:
 				IPC.Pen.radius = int(data[6:])
 			except ValueError:
-				warn(f"Invalid number '{data[6:]}'")
+				print(f"WARNING: Invalid number '{data[6:]}'")
 		elif data[0] == ":":
 			split = data[1:].split(",")
 			if len(split) != 2:
-				warn(f"Discarding invalid coordinate pair '{data[1:]}'")
+				print(f"WARNING: Discarding invalid coordinate pair '{data[1:]}'")
 				continue
 
 			try:
 				x = int(split[0])
 				y = int(split[1])
 			except ValueError: # I can't believe that this is the best way to do this
-				warn(f"Discarding invalid integers {', '.join(split)}")
+				print(f"WARNING: Discarding invalid integers {', '.join(split)}")
 			else:
 				IPC.draw_queue.put(transform_draw_coord(x, y))
 		elif data[0] == "=":
 			split = data[1:].split(",")
 			if len(split) != 4:
-				warn(f"Discarding invalid calibration data '{data[1:]}'")
+				print(f"WARNING: Discarding invalid calibration data '{data[1:]}'")
 				continue
 
 			corner = IPC.Cal.map.get(split[0], None)
 
 			if corner is None:
-				warn(f"Discarding invalid calibration corner '{split[0]}'")
+				print(f"WARNING: Discarding invalid calibration corner '{split[0]}'")
 				continue
 
 			try:
@@ -159,10 +172,10 @@ def input_loop() -> None:
 				pitch   = float(split[2])
 				distance = int (split[3])
 			except ValueError:
-				warn(f"Discarding invalid floats {', '.join(split[1:])}")
+				print(f"WARNING: Discarding invalid floats {', '.join(split[1:])}")
 				continue
 
-			print(f"Calibrate {split[0]}: ({math.degrees(heading):+9.4f}, {math.degrees(pitch):+9.4f}), {distance:3d}")
+			print(f"Calibrate {split[0]}: ({degrees(heading):+9.4f}, {degrees(pitch):+9.4f}), {distance:3d}")
 
 			corner.dist = distance
 			corner.hangle = heading
@@ -179,30 +192,60 @@ def input_loop() -> None:
 				screen_arclength = abs(gamma_r - gamma_l)
 				d_l = IPC.Cal.LT.dist
 				d_r = IPC.Cal.RT.dist
-				screen_width = math.sqrt(d_l * d_l + d_r * d_r - 2 * d_l * d_r * math.cos(screen_arclength))
+				screen_width = sqrt(d_l * d_l + d_r * d_r - 2 * d_l * d_r * cos(screen_arclength))
 
-				los = screen_width / math.sin(screen_arclength)
-				alpha_r = math.asin(d_l / los)
+				los = screen_width / sin(screen_arclength)
+				alpha_r = asin(d_l / los)
 				# We measure alpha from the "negative side" (side with a lower heading) of the projected ray
 				# So for the left side of the triangle we calculate its supplement (the angle "inside" the tri)
-				alpha_l_sup = math.asin(d_r / los)
+				alpha_l_sup = asin(d_r / los)
 
 				# The angle that would be made with the screen from a 0 degree projected ray
 				# alpha_z = abs(gamma_r) + alpha_r
-				beta = PI/2 - gamma_r - alpha_r
+				beta = pi/2 - gamma_r - alpha_r
+
+				# calculate distance from device to center of screen, using left side params
+				center_distance_by_l = sqrt(screen_width * screen_width / 4 + d_l * d_l - screen_width * d_l * cos(alpha_l_sup))
+				# with right side
+				center_distance_by_r = sqrt(screen_width * screen_width / 4 + d_r * d_r - screen_width * d_r * cos(alpha_r))
+
+				center_distance_error = center_distance_by_l - center_distance_by_r
+				center_distance = (center_distance_by_r + center_distance_by_l) / 2
+
+				# calculate screen center incidence angle using left measurements
+				alpha_center = acos((screen_width * screen_width / 4 + center_distance * center_distance - d_l * d_l) / (screen_width * d_l))
+				alpha_center_sup = acos((screen_width * screen_width / 4 + center_distance * center_distance - d_r * d_r) / (screen_width * d_r))
+
+				alpha_center_error = alpha_center + alpha_center_sup - pi
+				alpha_center_avg = (alpha_center + pi - alpha_center_sup) / 2
+
+				# calculate screen center heading
+				center_angle_from_l = pi - alpha_l_sup - alpha_center_avg
+				center_angle_from_r = pi - alpha_r - (pi - alpha_center_avg)
+				center_heading_by_l = gamma_l + center_angle_from_l
+				center_heading_by_r = gamma_r - center_angle_from_r
+
+				center_avg = (center_heading_by_r + center_heading_by_l) / 2
+				center_error = center_heading_by_l - center_heading_by_r
 
 				IPC.Cal.beta_l = beta
 				IPC.Cal.screen_width = screen_width
+				IPC.Cal.alpha_center = alpha_center_avg
+				IPC.Cal.center_distance = center_distance
+				IPC.Cal.center_heading_angle = center_avg
 
 				print(f"""Calibrated.
-	width = {screen_width}
-	gamma = {math.degrees(screen_arclength)}
-	a_l = {math.degrees(PI - alpha_l_sup)}
-	a_r = {math.degrees(alpha_r)}
-	beta = {math.degrees(beta)}""")
+	width  = {screen_width}
+	gamma  = {degrees(screen_arclength)}
+	a_l    = {degrees(pi - alpha_l_sup)}
+	a_r    = {degrees(alpha_r)}
+	d_c    = {center_distance}, err = {center_distance_error}
+	alpha_c= {degrees(alpha_center_avg)}, err = {degrees(alpha_center_error)}
+	center = {degrees(center_avg)}, err = {degrees(center_error)}
+	beta   = {degrees(beta)}""")
 
 				# Calculate individual corner geometry:
-				IPC.Cal.LT.alpha = PI - alpha_l_sup
+				IPC.Cal.LT.alpha = pi - alpha_l_sup
 
 				# law of sines to calculate length of the sides of the screen relative to the 0-degree
 				# intersection point. could be negative if 0-deg heading does not intersect the screen
@@ -212,16 +255,16 @@ def input_loop() -> None:
 				# IPC.Cal.LT.lat = los * math.sin(IPC.Cal.LT.hangle) # typically negative
 
 				IPC.Cal.RT.alpha = alpha_r
-				# los = IPC.Cal.RT.dist / math.sin(PI - alpha_z)
+				# los = IPC.Cal.RT.dist / math.sin(pi - alpha_z)
 				# IPC.Cal.RT.lat = los * math.sin(IPC.Cal.RT.hangle) # typically positive
 
-				print(f"LT: a = {math.degrees(IPC.Cal.LT.alpha)}\n"
-					  f"RT: a = {math.degrees(IPC.Cal.RT.alpha)}")
+				print(f"LT: a = {degrees(IPC.Cal.LT.alpha)}\n"
+					  f"RT: a = {degrees(IPC.Cal.RT.alpha)}")
 
 		elif data[0] == "~":
 			split = data[1:].split(",")
 			if len(split) != 3:
-				warn(f"Discarding invalid attitude '{data[1:]}'")
+				print(f"WARNING: Discarding invalid attitude '{data[1:]}'")
 				continue
 
 			try: # angle constraining is now done on IMU
@@ -229,7 +272,7 @@ def input_loop() -> None:
 				pitch   = float(split[1])
 				distance = int (split[2])
 			except ValueError: # I can't believe that this is the best way to do this
-				warn(f"Discarding invalid floats {', '.join(split)}")
+				print(f"WARNING: Discarding invalid floats {', '.join(split)}")
 				continue
 
 			if IPC.Cal.done:
@@ -240,74 +283,89 @@ def input_loop() -> None:
 				lt_dist = IPC.Cal.LT.dist
 				rt_dist = IPC.Cal.RT.dist
 
-				# planar distance from respective edge to point on screen, scaled by overall width; [0, 1]
-				dist_l_sas = math.sqrt(lt_dist * lt_dist + distance * distance - 2 * lt_dist * distance * math.cos(theta_l)) / IPC.Cal.screen_width
-				dist_r_sas = math.sqrt(rt_dist * rt_dist + distance * distance - 2 * rt_dist * distance * math.cos(theta_r)) / IPC.Cal.screen_width
-				error_sas = dist_l_sas + dist_r_sas - 1
+				print(f"Attitude: heading = {degrees(heading)}, {distance = };")
 
-				adjusted_dist_sas = dist_l_sas / (error_sas + 1)
+				# calculate planar distance from respective edge to point on screen, scaled by overall width; [0, 1]
+				if IPC.Settings.projection_method == ProjectionMethod.EdgeCosLaw:
+					dist_l_sas = sqrt(lt_dist * lt_dist + distance * distance - 2 * lt_dist * distance * cos(theta_l)) / IPC.Cal.screen_width
+					dist_r_sas = sqrt(rt_dist * rt_dist + distance * distance - 2 * rt_dist * distance * cos(theta_r)) / IPC.Cal.screen_width
+					error_sas = dist_l_sas + dist_r_sas - 1
 
-				if adjusted_dist_sas < 0:
-					print("Adjusting negative X SAS distance")
-					adjusted_dist_sas = 0
-				elif adjusted_dist_sas > 1:
-					print("Adjusting overhigh X SAS distance")
-					adjusted_dist_sas = 1
+					adjusted_dist_sas = dist_l_sas / (error_sas + 1)
 
-				# scaled distance instead calculated by law of sines
-				dist_l_aas = math.sin(theta_l) / math.sin(PI - IPC.Cal.LT.alpha) * distance / IPC.Cal.screen_width
-				dist_r_aas = math.sin(theta_r) / math.sin(     IPC.Cal.RT.alpha) * distance / IPC.Cal.screen_width
-				error_aas = dist_l_aas + dist_r_aas - 1
+					if adjusted_dist_sas < 0:
+						print("Adjusting negative X EdgeCosLaw distance")
+						adjusted_dist_sas = 0
+					elif adjusted_dist_sas > 1:
+						print("Adjusting overhigh X EdgeCosLaw distance")
+						adjusted_dist_sas = 1
 
-				adjusted_dist_aas = dist_l_aas / (error_aas + 1)
+					distance = adjusted_dist_sas # left edge distance
+					print(f"    {dist_l_sas = }, {dist_r_sas = }, {error_sas = }, {adjusted_dist_sas = }")
 
-				if adjusted_dist_aas < 0:
-					print("Adjusting negative X AAS distance")
-					adjusted_dist_aas = 0
-				elif adjusted_dist_aas > 1:
-					print("Adjusting overhigh X AAS distance")
-					adjusted_dist_aas = 1
+					IPC.draw_queue.put(pygame.Vector2(distance * 2 * DRAW_X_RADIUS, DRAW_Y_RADIUS))
+				elif IPC.Settings.projection_method == ProjectionMethod.EdgeSinLaw:
+					# scaled distance instead calculated by law of sines
+					dist_l_aas = sin(theta_l) / sin(pi - IPC.Cal.LT.alpha) * distance / IPC.Cal.screen_width
+					dist_r_aas = sin(theta_r) / sin(IPC.Cal.RT.alpha) * distance / IPC.Cal.screen_width
+					error_aas = dist_l_aas + dist_r_aas - 1
 
-				distance = adjusted_dist_aas
+					adjusted_dist_aas = dist_l_aas / (error_aas + 1)
 
-				IPC.draw_queue.put(pygame.Vector2(distance * 2 * DRAW_X_RADIUS, DRAW_Y_RADIUS))
+					if adjusted_dist_aas < 0:
+						print("Adjusting negative X EdgeSinLaw distance")
+						adjusted_dist_aas = 0
+					elif adjusted_dist_aas > 1:
+						print("Adjusting overhigh X EdgeSinLaw distance")
+						adjusted_dist_aas = 1
 
-				print(f"Attitude: heading = {math.degrees(heading)}, {distance = };\n"
-					  f"    {dist_l_sas = }, {dist_r_sas = }, {error_sas = }, {adjusted_dist_sas = }\n"
-					  f"    {dist_l_aas = }, {dist_r_aas = }, {error_aas = }, {adjusted_dist_aas = }")
+					distance = adjusted_dist_aas # left edge distance
+					print(f"    {dist_l_aas = }, {dist_r_aas = }, {error_aas = }, {adjusted_dist_aas = }")
+					IPC.draw_queue.put(pygame.Vector2(distance * 2 * DRAW_X_RADIUS, DRAW_Y_RADIUS))
+				elif IPC.Settings.projection_method == ProjectionMethod.CenterOffset: # this method sucks actually
+					relative_angle = heading - IPC.Cal.center_heading_angle
+					center_d = IPC.Cal.center_distance
+					relative_planar_dist_from_center = copysign(
+						sqrt(distance * distance + center_d * center_d - 2 * distance * center_d * cos(relative_angle))
+							/ (IPC.Cal.screen_width / 2), # todo maybe replace with left, right planar distance if calculated
+						relative_angle
+					)
+					
+					IPC.draw_queue.put(transform_draw_coord(relative_planar_dist_from_center * DRAW_X_RADIUS, 0))
+					
+					"""
+					# gamma, delta, and alpha are the angles of the triangle that traces the line
+					# projected out of the sensor, the line from the sensor to the center of the
+					# screen, and the section of screen subtended by the two.
 
-				"""
-				# gamma, delta, and alpha are the angles of the triangle that traces the line
-				# projected out of the sensor, the line from the sensor to the center of the
-				# screen, and the section of screen subtended by the two.
+					# angle relative to our defined 0-point
+					gamma = heading
+					# the third angle
+					delta = pi / 2 - IPC.Cal.beta_l
+					# screen incidence angle of pointer
+					alpha = pi / 2 + IPC.Cal.beta_l - gamma
 
-				# angle relative to our defined 0-point
-				gamma = heading
-				# the third angle
-				delta = PI / 2 - IPC.Cal.beta_l
-				# screen incidence angle of pointer
-				alpha = PI / 2 + IPC.Cal.beta_l - gamma
+					# law of sines
+					los = distance / math.sin(delta)
 
-				# law of sines
-				los = distance / math.sin(delta)
+					d_z = los * math.sin(alpha)
 
-				d_z = los * math.sin(alpha)
+					# positive or negative distance away from the origin along the screen, in units
+					lateral_dist = los * math.sin(gamma)
 
-				# positive or negative distance away from the origin along the screen, in units
-				lateral_dist = los * math.sin(gamma)
+					screen_radius = (abs(IPC.Cal.LT.lat) + abs(IPC.Cal.RT.lat)) / 2
 
-				screen_radius = (abs(IPC.Cal.LT.lat) + abs(IPC.Cal.RT.lat)) / 2
+					ratio_along = lateral_dist / screen_radius
+					x_draw_domain = DRAW_X_RADIUS * ratio_along
 
-				ratio_along = lateral_dist / screen_radius
-				x_draw_domain = DRAW_X_RADIUS * ratio_along
-
-				IPC.draw_queue.put(transform_draw_coord(x_draw_domain, 0))
-				print(f"T = {lateral_dist:3.0f}, d_z = {d_z:3.0f}, alpha = {math.degrees(alpha):+9.4f}; "
-					+ f"X = {x_draw_domain}")
-				"""
+					IPC.draw_queue.put(transform_draw_coord(x_draw_domain, 0))
+					print(f"T = {lateral_dist:3.0f}, d_z = {d_z:3.0f}, alpha = {math.degrees(alpha):+9.4f}; "
+						+ f"X = {x_draw_domain}")
+					"""
+				else: print(f"WARNING: unknown projection method {IPC.Settings.projection_method}")
 
 		else:
-			warn(f"Discarding incomprehensible input '{data}'")
+			print(f"WARNING: Discarding incomprehensible input '{data}'")
 
 # Continually scans stdin and reads data into `draw_queue`
 input_loop_job = Thread(target=input_loop, name="Read_STDIN", daemon=True)
@@ -319,17 +377,17 @@ def transform_draw_coord(x: int | float, y: int | float) -> pygame.Vector2:
 	"""
 
 	if x < -DRAW_X_RADIUS:
-		warn(f"Restraining OOB coordinate ({x}, {y})")
+		print(f"WARNING: Restraining OOB coordinate ({x}, {y})")
 		x = -DRAW_X_RADIUS
 	elif x >= DRAW_X_RADIUS:
-		warn(f"Restraining OOB coordinate ({x}, {y})")
+		print(f"WARNING: Restraining OOB coordinate ({x}, {y})")
 		x = DRAW_X_RADIUS - 1
 
 	if y < -DRAW_Y_RADIUS:
-		warn(f"Restraining OOB coordinate ({x}, {y})")
+		print(f"WARNING: Restraining OOB coordinate ({x}, {y})")
 		y = -DRAW_Y_RADIUS
 	elif y >= DRAW_Y_RADIUS:
-		warn(f"Restraining OOB coordinate ({x}, {y})")
+		print(f"WARNING: Restraining OOB coordinate ({x}, {y})")
 		y = DRAW_Y_RADIUS - 1
 
 	return pygame.Vector2(
@@ -368,7 +426,7 @@ def draw_frame(screen, draw_surface):
 				deltax = draw_pos[0] - posx
 				deltay = draw_pos[1] - posy
 
-				interpolate_length = math.sqrt(deltax * deltax + deltay * deltay)
+				interpolate_length = sqrt(deltax * deltax + deltay * deltay)
 				# 1.5 chosen arbitrarily for smoothness; I don't know why the int call is needed
 				interpolation_count = int(interpolate_length * 1.8 // IPC.Pen.radius)
 
