@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <stdbool.h>
+#include <stdlib.h>
 
 #include <BOARD.h>
 
@@ -9,11 +10,20 @@
 #include "distance_sensor.h"
 #include "LED.h"
 #include "input.h"
+#include "Adc.h" 
 
 #define HISTORY_SIZE 16
 #if (HISTORY_SIZE != 1) && (HISTORY_SIZE & (HISTORY_SIZE - 1))
 #error "HISTORY_SIZE must be power of two"
 #endif
+
+int mapFlexToThickness(int flex)
+{
+    if (flex < 800) flex = 800;
+    if (flex > 2600) flex = 2600;
+
+    return 1 + (flex - 800) * 19 / (2600 - 800); // thickness 1–20
+}
 
 __attribute__((noreturn))
 void main_loop() {
@@ -24,6 +34,9 @@ void main_loop() {
 
 	bool done_collecting = false;
 
+	static int last_thickness = -1;
+	static float flex_filtered = 0;
+
 	// ReSharper disable once CppDFAEndlessLoop
 	while (1) {
 		LED_Set(0);
@@ -33,6 +46,22 @@ void main_loop() {
 
 		const double heading = imu_heading(), pitch = imu_pitch(), roll = imu_roll();
 
+		int flex = ADC_Read(ADC_1);
+		int flex_raw = ADC_Read(ADC_1);
+		flex_filtered = 0.15 * flex_raw + 0.85 * flex_filtered;
+		int thickness = mapFlexToThickness((int)flex_filtered);
+
+		if (last_thickness >= 0)
+		{
+			if (thickness > last_thickness + 2) thickness = last_thickness + 2;
+			if (thickness < last_thickness - 2) thickness = last_thickness - 2;
+		}
+		
+		if (abs(thickness - last_thickness) >= 2)
+		{
+			printf("WEIGHT%d\r\n", thickness);
+			last_thickness = thickness;
+		}
 
 		dist_history[idx] = distance_sensor_mm();
 		idx = (idx + 1) & (HISTORY_SIZE - 1);
@@ -110,6 +139,11 @@ int init() {
 	if (imu_init() != SUCCESS) {
 		LOG("\r\nInit failure for IMU sensor\r\n");
 		return 4;
+	}
+
+	if (ADC_Init(ADC_SINGLE_SHOT_POLLING) != SUCCESS) {
+    	LOG("\r\nInit failure for ADC\r\n");
+    	return 5;
 	}
 
 	return 0;
