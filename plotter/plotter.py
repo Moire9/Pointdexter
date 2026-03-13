@@ -1,15 +1,15 @@
+#!/usr/bin/env python3
+
 import pygame, serial, sys, time
 from math import *
 from queue import Queue, Empty as EmptyException
 from threading import Thread
-from enum import Enum
 
 SCREEN_SIZE = (800, 800) # default screen size doesn't matter to me because I tile
 DRAW_X_RADIUS = 400 # bounds of draw commands; maximum is +- this
 DRAW_Y_RADIUS = 400
 CURSOR_RADIUS = 24 # SCREEN PIXELS
 INPUT_STREAM = sys.stdin
-ProjectionMethod = Enum("ProjectionMethod", ("EdgeCosLaw", "EdgeSinLaw", "CenterOffset", "TwoDimensional"))
 DISABLE_GRAPHICS = False
 
 # def avg(*args): return sum(args)/len(args)
@@ -44,9 +44,6 @@ class IPC:
 
 		# set to true to reset the canvas; will be set back to false
 		reset_canvas = False
-
-	class Settings:
-		projection_method = ProjectionMethod.TwoDimensional
 
 	class Pen:
 		should_draw = False
@@ -122,7 +119,7 @@ def input_loop() -> None:
 
 			data = data.strip()
 		except Exception as exc:
-			print(f"Ignoring input error_sas {exc}")
+			print(f"Ignoring input error {exc}")
 			time.sleep(0.5)
 			continue
 
@@ -228,7 +225,7 @@ def input_loop() -> None:
 				# Then, we use the guess to calculate a more accurate y-axis position using the interpolation mentioned
 				# above. Then, we use the more accurate y-axis position to calculate a new, more accurate x-position.
 				#
-				# Also, thing are hard because straight lines on the surface of the screen are slanted by an angle.
+				# Also, things are hard because straight lines on the surface of the screen are slanted by an angle.
 				# We can calculate the slant angle using the edges, it *changes* across the screen. A screen viewed
 				# symmetrically from below will have opposite slant angles on the left and right sides. We need to
 				# interpolate between the edge slant angles.
@@ -248,104 +245,14 @@ def input_loop() -> None:
 				IPC.Cal.screen_left_arcwidth = IPC.Cal.LT.chi - IPC.Cal.LB.chi
 				IPC.Cal.screen_left_chi_avg = avg(IPC.Cal.LT.chi, IPC.Cal.LB.chi)
 				IPC.Cal.screen_left_arcslope = IPC.Cal.screen_left_archeight / IPC.Cal.screen_left_arcwidth
+				# Use inverse slope (run/rise) for the edges to avoid precision losses for very steep sides
+				IPC.Cal.screen_left_arcslope_inv = 1 / IPC.Cal.screen_left_arcslope
 
 				IPC.Cal.screen_right_archeight = IPC.Cal.RT.psi - IPC.Cal.RB.psi
 				IPC.Cal.screen_right_arcwidth = IPC.Cal.RT.chi - IPC.Cal.RB.chi
 				IPC.Cal.screen_right_chi_avg = avg(IPC.Cal.RT.chi, IPC.Cal.RB.chi)
 				IPC.Cal.screen_right_arcslope = IPC.Cal.screen_right_archeight / IPC.Cal.screen_right_arcwidth
-				# the averages are needed for the initial x-approximation
-
-
-				# TODO: 2D algorithm doesn't require this currently. So do we keep it? breaks sometimes in 2D now.
-				gamma_lt = IPC.Cal.LT.chi # typically negative
-				gamma_rt = IPC.Cal.RT.chi # typically positive
-				screen_top_arcwidth = abs(gamma_rt - gamma_lt)
-				d_lt = IPC.Cal.LT.dist
-				d_rt = IPC.Cal.RT.dist
-				screen_top_width = sqrt(d_lt * d_lt + d_rt * d_rt - 2 * d_lt * d_rt * cos(screen_top_arcwidth))
-
-				los = screen_top_width / sin(screen_top_arcwidth)
-				try:
-					alpha_r = asin(d_lt / los)
-					# We measure alpha from the "negative side" (side with a lower heading) of the projected ray
-					# So for the left side of the triangle we calculate its supplement (the angle "inside" the tri)
-					alpha_l_sup = asin(d_rt / los)
-				except ValueError:
-					print(f"WARNING: Unable to calculate alpha_l and alpha_r (got asin({d_lt / los}), asin({d_rt / los}))\n"
-						  f"    g_lt = {degrees(gamma_lt)}, g_rt = {degrees(gamma_rt)}, {los = }, {d_lt = }, {d_rt = }"
-						  f"    screen_top_arcwidth = {degrees(screen_top_arcwidth)}, {screen_top_width = }\n"
-						  f"Please recalibrate.")
-					IPC.Cal.calibrated.clear()
-					continue
-
-				# The angle that would be made with the screen from a 0 degree projected ray
-				# alpha_z = abs(gamma_rt) + alpha_r
-				beta = pi/2 - gamma_rt - alpha_r
-
-				# calculate distance from device to center of screen, using left side params
-				center_distance_by_l = sqrt(screen_top_width * screen_top_width / 4 + d_lt * d_lt - screen_top_width * d_lt * cos(alpha_l_sup))
-				# with right side
-				center_distance_by_r = sqrt(screen_top_width * screen_top_width / 4 + d_rt * d_rt - screen_top_width * d_rt * cos(alpha_r))
-
-				center_distance_error = center_distance_by_l - center_distance_by_r
-				center_distance = (center_distance_by_r + center_distance_by_l) / 2
-
-				# calculate screen center incidence angle using left measurements
-				try:
-					alpha_center = acos((screen_top_width * screen_top_width / 4 + center_distance * center_distance - d_lt * d_lt) / (screen_top_width * d_lt))
-					alpha_center_sup = acos((screen_top_width * screen_top_width / 4 + center_distance * center_distance - d_rt * d_rt) / (screen_top_width * d_rt))
-				except ValueError:
-					print(f"WARNING: Unable to calculate alpha_c (got acos({(screen_top_width * screen_top_width / 4 + center_distance * center_distance - d_lt * d_lt) / (screen_top_width * d_lt)}),"
-						  f"acos({(screen_top_width * screen_top_width / 4 + center_distance * center_distance - d_rt * d_rt) / (screen_top_width * d_rt)}))\n"
-						  f"    beta = {degrees(beta)}, {screen_top_width = }, {center_distance = }, {d_lt = }, {d_rt = }"
-						  f"Please recalibrate.")
-					IPC.Cal.calibrated.clear()
-					continue
-
-				alpha_center_error = alpha_center + alpha_center_sup - pi
-				alpha_center_avg = (alpha_center + pi - alpha_center_sup) / 2
-
-				# calculate screen center heading
-				center_angle_from_l = pi - alpha_l_sup - alpha_center_avg
-				center_angle_from_r = pi - alpha_r - (pi - alpha_center_avg)
-				center_heading_by_l = gamma_lt + center_angle_from_l
-				center_heading_by_r = gamma_rt - center_angle_from_r
-
-				center_avg = (center_heading_by_r + center_heading_by_l) / 2
-				center_error = center_heading_by_l - center_heading_by_r
-
-				IPC.Cal.beta_l = beta
-				IPC.Cal.screen_width = screen_top_width
-				IPC.Cal.alpha_center = alpha_center_avg
-				IPC.Cal.center_distance = center_distance
-				IPC.Cal.center_heading_angle = center_avg
-
-				print(f"""Calibrated.
-	width  = {screen_top_width}
-	gamma  = {degrees(screen_top_arcwidth)}
-	a_l    = {degrees(pi - alpha_l_sup)}
-	a_r    = {degrees(alpha_r)}
-	d_c    = {center_distance}, err = {center_distance_error}
-	alpha_c= {degrees(alpha_center_avg)}, err = {degrees(alpha_center_error)}
-	center = {degrees(center_avg)}, err = {degrees(center_error)}
-	beta   = {degrees(beta)}""")
-
-				# Calculate individual corner geometry:
-				IPC.Cal.LT.alpha_lat = pi - alpha_l_sup
-
-				# law of sines to calculate length of the sides of the screen relative to the 0-degree
-				# intersection point. could be negative if 0-deg heading does not intersect the screen
-				# los = IPC.Cal.LT.dist / math.sin(alpha_z)
-
-				# signed distance from the origin along the screen, in units
-				# IPC.Cal.LT.lat = los * math.sin(IPC.Cal.LT.hangle) # typically negative
-
-				IPC.Cal.RT.alpha_lat = alpha_r
-				# los = IPC.Cal.RT.dist / math.sin(pi - alpha_z)
-				# IPC.Cal.RT.lat = los * math.sin(IPC.Cal.RT.hangle) # typically positive
-
-				print(f"LT: a = {degrees(IPC.Cal.LT.alpha_lat)}\n"
-					  f"RT: a = {degrees(IPC.Cal.RT.alpha_lat)}")
+				IPC.Cal.screen_right_arcslope_inv = 1 / IPC.Cal.screen_right_arcslope
 
 				IPC.Cal.done = True
 
@@ -364,162 +271,130 @@ def input_loop() -> None:
 				continue
 
 			if IPC.Cal.done:
-				theta_l = heading - IPC.Cal.LT.chi
-				theta_r = IPC.Cal.RT.chi - heading
-
-				# distance from device to edge of screen
-				lt_dist = IPC.Cal.LT.dist
-				rt_dist = IPC.Cal.RT.dist
-
 				print(f"Attitude: {degrees(heading)}, {degrees(pitch)}, {distance = };")
 
-				if IPC.Settings.projection_method == ProjectionMethod.TwoDimensional:
-					chi = heading
-					psi = pitch
-					# make initial x-guess. we then draw a line through this guess at the appropriate slope (which is
-					# interpolated from the slope of the left and right screens)
-					x_along = heading - IPC.Cal.screen_left_chi_avg
+				chi = heading
+				psi = pitch
+				# make initial x-guess. we then draw a line through this guess at the appropriate slope (which is
+				# interpolated from the slope of the left and right screens)
+				x_along = heading - IPC.Cal.screen_left_chi_avg
 
-					# calculate the perspective-shifted slope of a vertical line at the x-coordinate. we assume the
-					# x-coordinate to be in the center of the screen because that's the best we can do. see eq. #1
-					base_slope = IPC.Cal.screen_left_arcslope
-					end_slope = IPC.Cal.screen_right_arcslope
+				# relative to left
+				x_along_ratio = x_along / (IPC.Cal.screen_right_chi_avg - IPC.Cal.screen_left_chi_avg) # [0, 1]
 
-					# relative to left
-					x_along_ratio = x_along / (IPC.Cal.screen_right_chi_avg - IPC.Cal.screen_left_chi_avg) # [0, 1]
+				if x_along_ratio < 0:
+					x_along_ratio = 0
+					print("Adjusting negative X 2D guess")
+				elif x_along_ratio > 1:
+					x_along_ratio = 1
+					print("Adjusting overhigh X 2D guess")
 
-					if x_along_ratio < 0:
-						x_along_ratio = 0
-						print("Adjusting negative X 2D distance")
-					elif x_along_ratio > 1:
-						x_along_ratio = 1
-						print("Adjusting overhigh X 2D distance")
+				print(f"    X: {x_along_ratio}, (L avg: {IPC.Cal.screen_left_chi_avg}, R avg: {IPC.Cal.screen_right_chi_avg})")
 
 
-					# vertical slope at x
-					s_v = base_slope + x_along_ratio * (end_slope - base_slope)
-					# slope of the top of the screen
-					s_t = IPC.Cal.screen_top_arcslope
-					s_b = IPC.Cal.screen_bottom_arcslope
-					# we need to find the intersection point of these two lines (eq. #1)
-					# these are the heading-position of where the vertical line on the screen passing through our
-					# x-coordinate intersects the edge of the screen
-					top_int_chi = (s_v * chi - s_t * IPC.Cal.LT.chi + IPC.Cal.LT.psi - psi) / (s_v - s_t)
-					bottom_int_chi = (s_v * chi - s_b * IPC.Cal.LB.chi + IPC.Cal.LB.psi - psi) / (s_v - s_b)
+				# Next up, we find the y-coordinate. We need to create an imaginary vertical line on the screen at
+				# our x-coordinate. The vertical line is slanted by the perspective. To properly calculate its
+				# slant, we use the x-guess to interpolate between the slant at the left and right edges of the
+				# screen. The horizontal slant is variable 'c'.
 
-					top_int_psi = IPC.Cal.LT.psi + s_t * (top_int_chi - IPC.Cal.LT.chi) # eq. 1a
-					bottom_int_psi = IPC.Cal.LB.psi + s_b * (bottom_int_chi - IPC.Cal.LB.chi)
+				c_l = IPC.Cal.screen_left_arcslope_inv
+				c_r = IPC.Cal.screen_right_arcslope_inv
+				c = c_l + x_along_ratio * (c_r - c_l) # slant at x_along_ratio
 
-					# calculate the arc-distance of the vertical line we drew
-					top_to_bottom_dist = sqrt((top_int_chi - bottom_int_chi) ** 2 + (top_int_psi - bottom_int_psi) ** 2)
-					# calculate the arc-distance from the point we are looking at to the top and bottom
-					point_to_top_dist = sqrt((top_int_chi - chi) ** 2 + (top_int_psi - psi) ** 2)
-					point_to_bottom_dist = sqrt((bottom_int_chi - chi) ** 2 + (bottom_int_psi - psi) ** 2)
+				# We calculate the intersection of this slanted line with the top and bottom of the screen
+				m_t = IPC.Cal.screen_top_arcslope
+				m_b = IPC.Cal.screen_bottom_arcslope
 
-					vertical_line_error = point_to_top_dist + point_to_bottom_dist - top_to_bottom_dist
+				x_mt = IPC.Cal.LT.chi
+				y_mt = IPC.Cal.LT.psi
 
-					# vertical position as [0, 1]
-					vertical_position_from_top = point_to_top_dist / top_to_bottom_dist
-					vertical_position_from_bottom = point_to_bottom_dist / top_to_bottom_dist
+				x_mb = IPC.Cal.LB.chi
+				y_mb = IPC.Cal.LB.psi
+				# we need to find the intersection point of these two lines (eq. #2)
+				# these are the heading-position of where the vertical line on the screen passing through our
+				# x-coordinate intersects the edge of the screen
 
-					vertical_position_error = vertical_position_from_top + vertical_position_from_bottom - 1
+				top_int_chi = (c * y_mt - c * m_t * x_mt - c * psi + chi) / (1 - c * m_t)
+				bot_int_chi = (c * y_mb - c * m_b * x_mb - c * psi + chi) / (1 - c * m_b)
 
-					# relative to top
-					vertical_position = avg(vertical_position_from_top, 1 - vertical_position_from_bottom) # [0, 1]
+				top_int_psi = y_mt + m_t * (top_int_chi - x_mt)
+				bottom_int_psi = y_mb + m_b * (bot_int_chi - x_mb)
 
-					if vertical_position < 0:
-						vertical_position = 0
-						print("Adjusting negative Y 2D distance")
-					elif vertical_position > 1:
-						vertical_position = 1
-						print("Adjusting overhigh Y 2D distance")
+				# calculate the arc-distance of the vertical line we drew
+				top_to_bottom_dist = sqrt((top_int_chi - bot_int_chi) ** 2 + (top_int_psi - bottom_int_psi) ** 2)
+				# calculate the arc-distance from the point we are looking at to the top and bottom
+				# point_to_top_dist = sqrt((top_int_chi - chi) ** 2 + (top_int_psi - psi) ** 2)
+				point_to_bottom_dist = sqrt((bot_int_chi - chi) ** 2 + (bottom_int_psi - psi) ** 2)
 
-					# TODO: higher-accuracy x-coordinate calculation using high-accuracy y-coordinate calculation
+				# vertical_line_error = point_to_top_dist + point_to_bottom_dist - top_to_bottom_dist
 
-					print(f"    X: {x_along_ratio}, (L avg: {IPC.Cal.screen_left_chi_avg}, R avg: {IPC.Cal.screen_right_chi_avg})\n"
-						  f"    Y: {vertical_position}, err = {vertical_position_error}, vline err = {vertical_line_error}\n"
-						  f"    Vertical line slope: {s_v}, top pitch: {top_int_psi}, bottom pitch: {bottom_int_psi}")
+				# vertical position as [0, 1]
+				# vertical_position_from_top = point_to_top_dist / top_to_bottom_dist
+				vertical_position_from_bottom = point_to_bottom_dist / top_to_bottom_dist
 
-					IPC.draw_queue.put(pygame.Vector2(x_along_ratio * 2 * DRAW_X_RADIUS, vertical_position * 2 * DRAW_Y_RADIUS))
-				# calculate planar distance from respective edge to point on screen, scaled by overall width; [0, 1]
-				elif IPC.Settings.projection_method == ProjectionMethod.EdgeCosLaw:
-					dist_l_sas = sqrt(lt_dist * lt_dist + distance * distance - 2 * lt_dist * distance * cos(theta_l)) / IPC.Cal.screen_width
-					dist_r_sas = sqrt(rt_dist * rt_dist + distance * distance - 2 * rt_dist * distance * cos(theta_r)) / IPC.Cal.screen_width
-					error_sas = dist_l_sas + dist_r_sas - 1
+				# vertical_position_error = vertical_position_from_top + vertical_position_from_bottom - 1
 
-					adjusted_dist_sas = dist_l_sas / (error_sas + 1)
+				# position with 0 at bottom and 1 at top
+				vertical_position = vertical_position_from_bottom #avg(1 - vertical_position_from_top, vertical_position_from_bottom) # [0, 1]
 
-					if adjusted_dist_sas < 0:
-						print("Adjusting negative X EdgeCosLaw distance")
-						adjusted_dist_sas = 0
-					elif adjusted_dist_sas > 1:
-						print("Adjusting overhigh X EdgeCosLaw distance")
-						adjusted_dist_sas = 1
+				if vertical_position < 0:
+					vertical_position = 0
+					print("Adjusting negative Y 2D distance")
+				elif vertical_position > 1:
+					vertical_position = 1
+					print("Adjusting overhigh Y 2D distance")
 
-					distance = adjusted_dist_sas # left edge distance
-					print(f"    {dist_l_sas = }, {dist_r_sas = }, {error_sas = }, {adjusted_dist_sas = }")
+				print(f"    Y: {vertical_position}\n"
+					  f"    Vertical line inv slope: {c}, top pitch: {top_int_psi}, bottom pitch: {bottom_int_psi}")
 
-					IPC.draw_queue.put(pygame.Vector2(distance * 2 * DRAW_X_RADIUS, DRAW_Y_RADIUS))
-				elif IPC.Settings.projection_method == ProjectionMethod.EdgeSinLaw:
-					# scaled distance instead calculated by law of sines
-					dist_l_aas = sin(theta_l) / sin(pi - IPC.Cal.LT.alpha_lat) * distance / IPC.Cal.screen_width
-					dist_r_aas = sin(theta_r) / sin(IPC.Cal.RT.alpha_lat) * distance / IPC.Cal.screen_width
-					error_aas = dist_l_aas + dist_r_aas - 1
+				# Now that we know the y-coordinate to good precision, we recalculate the x-coordinate using a
+				# similar method: use the y to interpolate between the top and bottom slopes, then use that to
+				# draw a horizontal line across the screen, and then calculate the intersection of that line with
+				# the left and right edges of the screen.
 
-					adjusted_dist_aas = dist_l_aas / (error_aas + 1)
+				# horizontal screen slope at y-coordinate
+				m = m_b + vertical_position * (m_t - m_b)
 
-					if adjusted_dist_aas < 0:
-						print("Adjusting negative X EdgeSinLaw distance")
-						adjusted_dist_aas = 0
-					elif adjusted_dist_aas > 1:
-						print("Adjusting overhigh X EdgeSinLaw distance")
-						adjusted_dist_aas = 1
+				del c # to prevent accidentally using it
 
-					distance = adjusted_dist_aas # left edge distance
-					print(f"    {dist_l_aas = }, {dist_r_aas = }, {error_aas = }, {adjusted_dist_aas = }")
-					IPC.draw_queue.put(pygame.Vector2(distance * 2 * DRAW_X_RADIUS, DRAW_Y_RADIUS))
-				elif IPC.Settings.projection_method == ProjectionMethod.CenterOffset: # this method sucks actually
-					relative_angle = heading - IPC.Cal.center_heading_angle
-					center_d = IPC.Cal.center_distance
-					relative_planar_dist_from_center = copysign(
-						sqrt(distance * distance + center_d * center_d - 2 * distance * center_d * cos(relative_angle))
-							/ (IPC.Cal.screen_width / 2), # todo maybe replace with left, right planar distance if calculated
-						relative_angle
-					)
-					
-					IPC.draw_queue.put(transform_draw_coord(relative_planar_dist_from_center * DRAW_X_RADIUS, 0))
-					
-					"""
-					# gamma, delta, and alpha are the angles of the triangle that traces the line
-					# projected out of the sensor, the line from the sensor to the center of the
-					# screen, and the section of screen subtended by the two.
+				x_cl = IPC.Cal.LB.chi
+				y_cl = IPC.Cal.LB.psi
 
-					# angle relative to our defined 0-point
-					gamma = heading
-					# the third angle
-					delta = pi / 2 - IPC.Cal.beta_l
-					# screen incidence angle of pointer
-					alpha = pi / 2 + IPC.Cal.beta_l - gamma
+				x_cr = IPC.Cal.RB.chi
+				y_cr = IPC.Cal.RB.psi
 
-					# law of sines
-					los = distance / math.sin(delta)
+				left_int_psi  = (m * x_cl - m * c_l * y_cl - m * chi + psi) / (1 - m * c_l)
+				right_int_psi = (m * x_cr - m * c_r * y_cr - m * chi + psi) / (1 - m * c_r)
 
-					d_z = los * math.sin(alpha)
+				left_int_chi  = x_cl + c_l * (left_int_psi - y_cl)
+				right_int_chi = x_cr + c_r * (right_int_psi - y_cr)
 
-					# positive or negative distance away from the origin along the screen, in units
-					lateral_dist = los * math.sin(gamma)
+				# calculate the arc-distance of the horizontal line
+				left_to_right_dist = sqrt((right_int_chi - left_int_chi) ** 2 + (right_int_psi - left_int_psi) ** 2)
+				# and the sections
+				point_to_left_dist = sqrt((left_int_chi - chi) ** 2 + (left_int_psi - psi) ** 2)
+				# point_to_right_dist = sqrt((right_int_chi - chi) ** 2 + (right_int_psi - psi) ** 2)
 
-					screen_radius = (abs(IPC.Cal.LT.lat) + abs(IPC.Cal.RT.lat)) / 2
+				# horizontal_line_error = point_to_left_dist + point_to_right_dist - left_to_right_dist
 
-					ratio_along = lateral_dist / screen_radius
-					x_draw_domain = DRAW_X_RADIUS * ratio_along
+				horizontal_position_from_left = point_to_left_dist / left_to_right_dist
+				# horizontal_position_from_right = point_to_right_dist / left_to_right_dist
 
-					IPC.draw_queue.put(transform_draw_coord(x_draw_domain, 0))
-					print(f"T = {lateral_dist:3.0f}, d_z = {d_z:3.0f}, alpha = {math.degrees(alpha):+9.4f}; "
-						+ f"X = {x_draw_domain}")
-					"""
-				else: print(f"WARNING: unknown projection method {IPC.Settings.projection_method}")
+				# horizontal_position_error = horizontal_position_from_left + horizontal_position_from_right - 1
 
+				horizontal_position = horizontal_position_from_left #avg(horizontal_position_from_left, 1 - horizontal_position_from_right)
+
+				if horizontal_position < 0:
+					horizontal_position = 0
+					print("Adjusting negative X 2D distance")
+				elif horizontal_position > 1:
+					horizontal_position = 1
+					print("Adjusting overhigh X 2D distance")
+
+				print(f"    X: {horizontal_position}\n"
+					  f"    Horizontal line slope: {m}, left pitch: {left_int_psi}, right pitch: {right_int_psi}")
+
+				IPC.draw_queue.put(pygame.Vector2(horizontal_position * 2 * DRAW_X_RADIUS, (1 - vertical_position) * 2 * DRAW_Y_RADIUS))
 		else:
 			print(f"WARNING: Discarding incomprehensible input '{data}'")
 
