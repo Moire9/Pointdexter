@@ -450,6 +450,10 @@ def draw_frame(screen, draw_surface):
 		draw_pos = IPC.draw_queue.get()
 		if IPC.Pen.should_draw:
 
+			if LAST_DRAW_LOCATION:
+				pygame.draw.line(draw_surface, IPC.Pen.color,
+                     LAST_DRAW_LOCATION, draw_pos, max(1, int(IPC.Pen.radius * 2)))
+
 			if IPC.Pen.interpolate and LAST_DRAW_LOCATION:
 				# Interpolate by drawing circles along the line connecting the two points
 				posx, posy = LAST_DRAW_LOCATION
@@ -459,7 +463,7 @@ def draw_frame(screen, draw_surface):
 
 				interpolate_length = sqrt(deltax * deltax + deltay * deltay)
 				# 1.5 chosen arbitrarily for smoothness; I don't know why the int call is needed
-				interpolation_count = int(interpolate_length * 1.8 // IPC.Pen.radius)
+				interpolation_count = int(interpolate_length * 5 // IPC.Pen.radius)
 
 				dx = deltax / interpolation_count
 				dy = deltay / interpolation_count
