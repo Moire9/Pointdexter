@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <QEI.h>
 #include <Pwm.h>
+#include <math.h>
 
 static int position = 0;
 static int prev_position = 0;
@@ -49,166 +50,50 @@ void Wrap_Around()
     }
     return;
 }
- 
-// Helper function to map degree to color and assign RGB values
-void QEI_RGB() 
-{
-    switch (color) 
-    {
-    case (0): // color
-        // RGB values for color
-        r = 0;
-        g = 0;
-        b = 100;
-        color = QEI_GetPosition(); // next position mapped to color
-        break;
-    case (1):
-        r = 0;
-        g = 25;
-        b = 100;
-        color = QEI_GetPosition();
-        break;
-    case (2):
-        r = 0;
-        g = 50;
-        b = 100;
-        color = QEI_GetPosition();
-        break;
-    case (3):
-        r = 0;
-        g = 75;
-        b = 100;
-        color = QEI_GetPosition();
-        break;
-    case (4):
-        r = 0;
-        g = 100;
-        b = 100;
-        color = QEI_GetPosition();
-        break;
-    case (5):
-        r = 0;
-        g = 100;
-        b = 75;
-        color = QEI_GetPosition();
-        break;
-    case (6):
-        r = 0;
-        g = 100;
-        b = 50;
-        color = QEI_GetPosition();
-        break;
-    case (7):
-        r = 0;
-        g = 100;
-        b = 25;
-        color = QEI_GetPosition();
-        break;
-    case (8):
-        r = 0;
-        g = 100;
-        b = 0;
-        color = QEI_GetPosition();
-        break;
-    case (9):
-        r = 25;
-        g = 100;
-        b = 0;
-        color = QEI_GetPosition();
-        break;
-    case (10):
-        r = 50;
-        g = 100;
-        b = 0;
-        color = QEI_GetPosition();
-        break;
-    case (11):
-        r = 75;
-        g = 100;
-        b = 0;
-        color = QEI_GetPosition();
-        break;
-    case (12):
-        r = 100;
-        g = 100;
-        b = 0;
-        color = QEI_GetPosition();
-        break;
-    case (13):
-        r = 100;
-        g = 75;
-        b = 0;
-        color = QEI_GetPosition();
-        break;
-    case (14):
-        r = 100;
-        g = 50;
-        b = 0;
-        color = QEI_GetPosition();
-        break;
-    case (15):
-        r = 0;
-        g = 25;
-        b = 0;
-        color = QEI_GetPosition();
-        break;
-    case (16):
-        r = 100;
-        g = 0;
-        b = 0;
-        color = QEI_GetPosition();
-        break;
-    case (17):
-        r = 100;
-        g = 0;
-        b = 25;
-        color = QEI_GetPosition();
-        break;
-    case (18):
-        r = 100;
-        g = 0;
-        b = 50;
-        color = QEI_GetPosition();
-        break;
-    case (19):
-        r = 100;
-        g = 0;
-        b = 75;
-        color = QEI_GetPosition();
-        break;
-    case (20):
-        r = 100;
-        g = 0;
-        b = 100;
-        color = QEI_GetPosition();
-        break;
-    case (21):
-        r = 75;
-        g = 0;
-        b = 100;
-        color = QEI_GetPosition();
-        break;
-    case (22):
-        r = 50;
-        g = 0;
-        b = 100;
-        color = QEI_GetPosition();
-        break;
-    case (23):
-        r = 25;
-        g = 0;
-        b = 100;
-        color = QEI_GetPosition();
-        break;
 
-    default:
-        break;
+// Helper function to convert HSV to RGB
+void HSV_to_RGB(float h, float s, float v, int* r, int* g, int* b) {
+    float c = v * s;
+    float x = c * (1 - fabsf(fmodf(h * 6, 2) - 1));
+    float m = v - c;
+    float r1, g1, b1;
+
+    if (h < 1.0f/6.0f) { r1 = c; g1 = x; b1 = 0; }
+    else if (h < 2.0f/6.0f) { r1 = x; g1 = c; b1 = 0; }
+    else if (h < 3.0f/6.0f) { r1 = 0; g1 = c; b1 = x; }
+    else if (h < 4.0f/6.0f) { r1 = 0; g1 = x; b1 = c; }
+    else if (h < 5.0f/6.0f) { r1 = x; g1 = 0; b1 = c; }
+    else { r1 = c; g1 = 0; b1 = x; }
+
+    *r = (int)((r1 + m) * 100); // scaling 0-100 for PWM
+    *g = (int)((g1 + m) * 100);
+    *b = (int)((b1 + m) * 100);
+}
+
+// Helper function to map degree to color and assign RGB values
+void QEI_RGB() {
+    float h = (position % 100) / 100.0f;  // normalized 0-1
+    float s = 1.0f;
+    float v = 1.0f;
+
+    HSV_to_RGB(h, s, v, &r, &g, &b);
+
+    // Add a black section between blue and purple
+    // HSV hue: blue ≈ 0.666, purple ≈ 0.833
+    if (h > 0.08f && h < 0.12f) {  // tweak these numbers to set exact range
+        r = 100;  // turn off light
+        g = 100;
+        b = 100;
     }
-    // setting RGB values
-    PWM_SetDutyCycle(PWM_0, r);  //r
-    PWM_SetDutyCycle(PWM_1, g); //g
-    PWM_SetDutyCycle(PWM_3, b); //b
-    printf("COLOR%d,%d,%d\n", (100 - r) * 255 / 100, (100 - g) * 255 / 100, (100 - b) * 255 / 100);
+
+    // Apply to PWM channels
+    PWM_SetDutyCycle(PWM_0, r);  // R
+    PWM_SetDutyCycle(PWM_1, g);  // G
+    PWM_SetDutyCycle(PWM_3, b);  // B
+
+    printf("COLOR %d,%d,%d\n", (100 - r) * 255 / 100, 
+                                (100 - g) * 255 / 100, 
+                                (100 - b) * 255 / 100);
 }
 
 void QEI_State() {
