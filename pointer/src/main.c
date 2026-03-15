@@ -5,12 +5,14 @@
 #include <stdlib.h>
 
 #include <BOARD.h>
+#include <Pwm.h>
 
 #include "IMU.h"
 #include "distance_sensor.h"
 #include "LED.h"
 #include "input.h"
 #include "Adc.h" 
+#include "QEI.h"
 
 #define HISTORY_SIZE 16
 #if (HISTORY_SIZE != 1) && (HISTORY_SIZE & (HISTORY_SIZE - 1))
@@ -51,6 +53,10 @@ void main_loop() {
 	int flex2_moving_avg = 0; // average
 	int prev = 0;
 	// -----------------------------------------------------------------------------------
+
+	PWM_Init();
+    QEI_Init();
+    PWM_SetFrequency(1000);
 
 	// ReSharper disable once CppDFAEndlessLoop
 	while (1) {

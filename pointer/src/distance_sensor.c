@@ -10,6 +10,7 @@
 #include "stm32f4xx_hal.h"
 #include "stm32f411xe.h"
 #include "stm32f4xx_hal_tim.h"
+#include "QEI.h"
 
 // From Timers.c
 extern uint8_t MX_TIM3_Init();
@@ -89,6 +90,12 @@ void EXTI9_5_IRQHandler(void) {
 				time_of_flight = pulse_low_time - pulse_high_time;
 			}
 		}
+	}
+	/* ===== Encoder B channel (PA6) ===== */
+	if(__HAL_GPIO_EXTI_GET_IT(GPIO_PIN_6) != RESET) {
+		__HAL_GPIO_EXTI_CLEAR_IT(GPIO_PIN_6);
+
+		QEI_State();   // call your encoder state machine
 	}
 }
 
