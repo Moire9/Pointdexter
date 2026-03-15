@@ -323,13 +323,13 @@ def input_loop() -> None:
 				# calculate the arc-distance of the vertical line we drew
 				top_to_bottom_dist = sqrt((top_int_chi - bot_int_chi) ** 2 + (top_int_psi - bottom_int_psi) ** 2)
 				# calculate the arc-distance from the point we are looking at to the top and bottom
-				# point_to_top_dist = sqrt((top_int_chi - chi) ** 2 + (top_int_psi - psi) ** 2)
+				point_to_top_dist = sqrt((top_int_chi - chi) ** 2 + (top_int_psi - psi) ** 2)
 				point_to_bottom_dist = sqrt((bot_int_chi - chi) ** 2 + (bottom_int_psi - psi) ** 2)
 
 				# vertical_line_error = point_to_top_dist + point_to_bottom_dist - top_to_bottom_dist
 
 				# vertical position as [0, 1]
-				# vertical_position_from_top = point_to_top_dist / top_to_bottom_dist
+				vertical_position_from_top = point_to_top_dist / top_to_bottom_dist
 				vertical_position_from_bottom = point_to_bottom_dist / top_to_bottom_dist
 
 				# vertical_position_error = vertical_position_from_top + vertical_position_from_bottom - 1
@@ -337,10 +337,11 @@ def input_loop() -> None:
 				# position with 0 at bottom and 1 at top
 				vertical_position = vertical_position_from_bottom #avg(1 - vertical_position_from_top, vertical_position_from_bottom) # [0, 1]
 
-				if vertical_position < 0:
+				# Out of bounds on bottom
+				if vertical_position_from_top > 1:
 					vertical_position = 0
 					print("Adjusting negative Y 2D distance")
-				elif vertical_position > 1:
+				elif vertical_position > 1: # Out of bounds on top
 					vertical_position = 1
 					print("Adjusting overhigh Y 2D distance")
 
@@ -373,21 +374,21 @@ def input_loop() -> None:
 				left_to_right_dist = sqrt((right_int_chi - left_int_chi) ** 2 + (right_int_psi - left_int_psi) ** 2)
 				# and the sections
 				point_to_left_dist = sqrt((left_int_chi - chi) ** 2 + (left_int_psi - psi) ** 2)
-				# point_to_right_dist = sqrt((right_int_chi - chi) ** 2 + (right_int_psi - psi) ** 2)
+				point_to_right_dist = sqrt((right_int_chi - chi) ** 2 + (right_int_psi - psi) ** 2)
 
 				# horizontal_line_error = point_to_left_dist + point_to_right_dist - left_to_right_dist
 
 				horizontal_position_from_left = point_to_left_dist / left_to_right_dist
-				# horizontal_position_from_right = point_to_right_dist / left_to_right_dist
+				horizontal_position_from_right = point_to_right_dist / left_to_right_dist
 
 				# horizontal_position_error = horizontal_position_from_left + horizontal_position_from_right - 1
 
 				horizontal_position = horizontal_position_from_left #avg(horizontal_position_from_left, 1 - horizontal_position_from_right)
 
-				if horizontal_position < 0:
+				if horizontal_position_from_right > 1:
 					horizontal_position = 0
 					print("Adjusting negative X 2D distance")
-				elif horizontal_position > 1:
+				elif horizontal_position > 1: # OOB Right
 					horizontal_position = 1
 					print("Adjusting overhigh X 2D distance")
 
