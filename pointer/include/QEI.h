@@ -95,5 +95,7 @@ int QEI_GetPosition(void);
 */
 void QEI_ResetPosition(); 
 
+void QEI_State(void);
+
 #endif	/* QEI_H */
 

@@ -180,7 +180,9 @@ def input_loop() -> None:
 		elif data.startswith("COLOR"):
 			print("Received command COLOR")
 			try:
-				IPC.Pen.color = pygame.Color(data[5:])
+				# Split by commas, strip spaces, convert to ints
+				rgb = tuple(int(x) for x in data[5:].strip().split(','))
+				IPC.Pen.color = pygame.Color(*rgb)
 			except ValueError:
 				print(f"WARNING: Invalid color '{data[5:]}'")
 		elif data.startswith("WEIGHT"):
