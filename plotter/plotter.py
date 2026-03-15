@@ -5,11 +5,11 @@ from math import *
 from queue import Queue, Empty as EmptyException
 from threading import Thread
 
-SCREEN_SIZE = (800, 800) # default screen size doesn't matter to me because I tile
+# CONSTANTS
 DRAW_X_RADIUS = 400 # bounds of draw commands; maximum is +- this
 DRAW_Y_RADIUS = 400
 CURSOR_RADIUS = 24 # SCREEN PIXELS
-INPUT_STREAM = sys.stdin
+INPUT_STREAM = sys.stdin # technically not a constant but only changes by prog arg
 DISABLE_GRAPHICS = False
 
 # def avg(*args): return sum(args)/len(args)
@@ -49,7 +49,12 @@ class IPC:
 		should_draw = False
 		color = pygame.Color("#000000")
 		radius = 10
-		interpolate = False
+		interpolate = True
+
+	class Settings:
+		SCREEN_SIZE = (800, 800) # default screen size doesn't matter to me because I tile
+		# Used ONLY in draw_frame to remember cursor location
+		LAST_DRAW_LOCATION = None
 
 	class Cal:
 		done = False # set to true once we calculate all variables such as beta
@@ -86,6 +91,31 @@ class IPC:
 		LB = _CalState()
 
 		map = {"LT": LT, "RT": RT, "RB": RB, "LB": LB}
+
+def transform_draw_coord(x: int | float, y: int | float) -> pygame.Vector2:
+	"""
+	Transforms a coordinate from the "draw space" defined by the radii vars into the
+	"canvas space". Draw space is [-DIM, DIM). Canvas space is [0, 2DIM).
+	"""
+
+	if x < -DRAW_X_RADIUS:
+		print(f"WARNING: Restraining OOB coordinate ({x}, {y})")
+		x = -DRAW_X_RADIUS
+	elif x >= DRAW_X_RADIUS:
+		print(f"WARNING: Restraining OOB coordinate ({x}, {y})")
+		x = DRAW_X_RADIUS - 1
+
+	if y < -DRAW_Y_RADIUS:
+		print(f"WARNING: Restraining OOB coordinate ({x}, {y})")
+		y = -DRAW_Y_RADIUS
+	elif y >= DRAW_Y_RADIUS:
+		print(f"WARNING: Restraining OOB coordinate ({x}, {y})")
+		y = DRAW_Y_RADIUS - 1
+
+	return pygame.Vector2(
+		x + DRAW_X_RADIUS,
+		y + DRAW_Y_RADIUS
+	)
 
 def input_loop() -> None:
 	# noinspection SpellCheckingInspection
@@ -323,13 +353,13 @@ def input_loop() -> None:
 				# calculate the arc-distance of the vertical line we drew
 				top_to_bottom_dist = sqrt((top_int_chi - bot_int_chi) ** 2 + (top_int_psi - bottom_int_psi) ** 2)
 				# calculate the arc-distance from the point we are looking at to the top and bottom
-				# point_to_top_dist = sqrt((top_int_chi - chi) ** 2 + (top_int_psi - psi) ** 2)
+				point_to_top_dist = sqrt((top_int_chi - chi) ** 2 + (top_int_psi - psi) ** 2)
 				point_to_bottom_dist = sqrt((bot_int_chi - chi) ** 2 + (bottom_int_psi - psi) ** 2)
 
 				# vertical_line_error = point_to_top_dist + point_to_bottom_dist - top_to_bottom_dist
 
 				# vertical position as [0, 1]
-				# vertical_position_from_top = point_to_top_dist / top_to_bottom_dist
+				vertical_position_from_top = point_to_top_dist / top_to_bottom_dist
 				vertical_position_from_bottom = point_to_bottom_dist / top_to_bottom_dist
 
 				# vertical_position_error = vertical_position_from_top + vertical_position_from_bottom - 1
@@ -337,10 +367,11 @@ def input_loop() -> None:
 				# position with 0 at bottom and 1 at top
 				vertical_position = vertical_position_from_bottom #avg(1 - vertical_position_from_top, vertical_position_from_bottom) # [0, 1]
 
-				if vertical_position < 0:
+				# Out of bounds on bottom
+				if vertical_position_from_top > 1:
 					vertical_position = 0
 					print("Adjusting negative Y 2D distance")
-				elif vertical_position > 1:
+				elif vertical_position > 1: # Out of bounds on top
 					vertical_position = 1
 					print("Adjusting overhigh Y 2D distance")
 
@@ -373,21 +404,21 @@ def input_loop() -> None:
 				left_to_right_dist = sqrt((right_int_chi - left_int_chi) ** 2 + (right_int_psi - left_int_psi) ** 2)
 				# and the sections
 				point_to_left_dist = sqrt((left_int_chi - chi) ** 2 + (left_int_psi - psi) ** 2)
-				# point_to_right_dist = sqrt((right_int_chi - chi) ** 2 + (right_int_psi - psi) ** 2)
+				point_to_right_dist = sqrt((right_int_chi - chi) ** 2 + (right_int_psi - psi) ** 2)
 
 				# horizontal_line_error = point_to_left_dist + point_to_right_dist - left_to_right_dist
 
 				horizontal_position_from_left = point_to_left_dist / left_to_right_dist
-				# horizontal_position_from_right = point_to_right_dist / left_to_right_dist
+				horizontal_position_from_right = point_to_right_dist / left_to_right_dist
 
 				# horizontal_position_error = horizontal_position_from_left + horizontal_position_from_right - 1
 
 				horizontal_position = horizontal_position_from_left #avg(horizontal_position_from_left, 1 - horizontal_position_from_right)
 
-				if horizontal_position < 0:
+				if horizontal_position_from_right > 1:
 					horizontal_position = 0
 					print("Adjusting negative X 2D distance")
-				elif horizontal_position > 1:
+				elif horizontal_position > 1: # OOB Right
 					horizontal_position = 1
 					print("Adjusting overhigh X 2D distance")
 
@@ -398,46 +429,15 @@ def input_loop() -> None:
 		else:
 			print(f"WARNING: Discarding incomprehensible input '{data}'")
 
-# Continually scans stdin and reads data into `draw_queue`
-input_loop_job = Thread(target=input_loop, name="Read_STDIN", daemon=True)
 
-def transform_draw_coord(x: int | float, y: int | float) -> pygame.Vector2:
-	"""
-	Transforms a coordinate from the "draw space" defined by the radii vars into the
-	"canvas space". Draw space is [-DIM, DIM). Canvas space is [0, 2DIM).
-	"""
-
-	if x < -DRAW_X_RADIUS:
-		print(f"WARNING: Restraining OOB coordinate ({x}, {y})")
-		x = -DRAW_X_RADIUS
-	elif x >= DRAW_X_RADIUS:
-		print(f"WARNING: Restraining OOB coordinate ({x}, {y})")
-		x = DRAW_X_RADIUS - 1
-
-	if y < -DRAW_Y_RADIUS:
-		print(f"WARNING: Restraining OOB coordinate ({x}, {y})")
-		y = -DRAW_Y_RADIUS
-	elif y >= DRAW_Y_RADIUS:
-		print(f"WARNING: Restraining OOB coordinate ({x}, {y})")
-		y = DRAW_Y_RADIUS - 1
-
-	return pygame.Vector2(
-		x + DRAW_X_RADIUS,
-		y + DRAW_Y_RADIUS
-	)
-
-# Used ONLY in draw_frame to remember cursor location
-LAST_DRAW_LOCATION = None
-
-inversionMaskImage = pygame.Surface((CURSOR_RADIUS, CURSOR_RADIUS), pygame.SRCALPHA)
-pygame.draw.circle(inversionMaskImage, (255, 255, 255), inversionMaskImage.get_rect().center, inversionMaskImage.get_width()//2)
-inversionMask = pygame.mask.from_surface(inversionMaskImage).to_surface(setcolor=(255, 255, 255, 255), unsetcolor=(0, 0, 0, 0))
+INVERSION_MASK_IMAGE = pygame.Surface((CURSOR_RADIUS, CURSOR_RADIUS), pygame.SRCALPHA)
+pygame.draw.circle(INVERSION_MASK_IMAGE, (255, 255, 255), INVERSION_MASK_IMAGE.get_rect().center, INVERSION_MASK_IMAGE.get_width() // 2)
+INVERSION_MASK = pygame.mask.from_surface(INVERSION_MASK_IMAGE).to_surface(setcolor=(255, 255, 255, 255), unsetcolor=(0, 0, 0, 0))
 
 def draw_frame(screen, draw_surface):
 	"""
 	Draws one frame to the screen. This method should never block.
 	"""
-	global SCREEN_SIZE, LAST_DRAW_LOCATION
 
 	# handle canvas reset
 	if IPC.Signal.reset_canvas:
@@ -449,51 +449,47 @@ def draw_frame(screen, draw_surface):
 	while IPC.draw_queue.qsize():
 		draw_pos = IPC.draw_queue.get()
 		if IPC.Pen.should_draw:
-
-			if LAST_DRAW_LOCATION:
-				pygame.draw.line(draw_surface, IPC.Pen.color,
-                     LAST_DRAW_LOCATION, draw_pos, max(1, int(IPC.Pen.radius * 2)))
-
-			if IPC.Pen.interpolate and LAST_DRAW_LOCATION:
+			if IPC.Pen.interpolate and IPC.Settings.LAST_DRAW_LOCATION:
 				# Interpolate by drawing circles along the line connecting the two points
-				posx, posy = LAST_DRAW_LOCATION
+				posx, posy = IPC.Settings.LAST_DRAW_LOCATION
 
 				deltax = draw_pos[0] - posx
 				deltay = draw_pos[1] - posy
 
 				interpolate_length = sqrt(deltax * deltax + deltay * deltay)
-				# 1.5 chosen arbitrarily for smoothness; I don't know why the int call is needed
-				interpolation_count = int(interpolate_length * 5 // IPC.Pen.radius)
+				# interpolation factor chosen arbitrarily for smoothness
+				interpolation_count = int(interpolate_length * 5 / IPC.Pen.radius)
 
-				dx = deltax / interpolation_count
-				dy = deltay / interpolation_count
+				if interpolation_count > 0:
+					dx = deltax / interpolation_count
+					dy = deltay / interpolation_count
 
-				for i in range(interpolation_count):
-					pygame.draw.circle(draw_surface, IPC.Pen.color, (posx, posy), IPC.Pen.radius)
-					posx += dx
-					posy += dy
+					for i in range(interpolation_count):
+						pygame.draw.circle(draw_surface, IPC.Pen.color, (posx, posy), IPC.Pen.radius)
+						posx += dx
+						posy += dy
 
 			pygame.draw.circle(draw_surface, IPC.Pen.color, draw_pos, IPC.Pen.radius)
 
-		LAST_DRAW_LOCATION = draw_pos
+		IPC.Settings.LAST_DRAW_LOCATION = draw_pos
 
 
 	# Render the draw surface
-	transformed_draw_surf = pygame.transform.scale(draw_surface, SCREEN_SIZE)
+	transformed_draw_surf = pygame.transform.scale(draw_surface, IPC.Settings.SCREEN_SIZE)
 	screen.blit(transformed_draw_surf, (0, 0))
 
 	# Render the cursor as a circle that inverts an area on the screen
-	if LAST_DRAW_LOCATION:
+	if IPC.Settings.LAST_DRAW_LOCATION:
 		cursor_loc = (
-			LAST_DRAW_LOCATION[0] * SCREEN_SIZE[0] / (2 * DRAW_X_RADIUS),
-			LAST_DRAW_LOCATION[1] * SCREEN_SIZE[1] / (2 * DRAW_Y_RADIUS)
+			IPC.Settings.LAST_DRAW_LOCATION[0] * IPC.Settings.SCREEN_SIZE[0] / (2 * DRAW_X_RADIUS),
+			IPC.Settings.LAST_DRAW_LOCATION[1] * IPC.Settings.SCREEN_SIZE[1] / (2 * DRAW_Y_RADIUS)
 		)
 
 		# https://stackoverflow.com/questions/78532738#78534477
-		cursor_rect_area = pygame.Rect(cursor_loc, (0, 0)).inflate(inversionMaskImage.get_size())
-		area_rect = pygame.Rect((cursor_rect_area.x, cursor_rect_area.y), inversionMask.get_size())
+		cursor_rect_area = pygame.Rect(cursor_loc, (0, 0)).inflate(INVERSION_MASK_IMAGE.get_size())
+		area_rect = pygame.Rect((cursor_rect_area.x, cursor_rect_area.y), INVERSION_MASK.get_size())
 		clip_rect = area_rect.clip(transformed_draw_surf.get_rect())
-		area_inverted = inversionMask.copy()
+		area_inverted = INVERSION_MASK.copy()
 		area_inverted.blit(transformed_draw_surf.subsurface(clip_rect), (clip_rect.x - area_rect.x, clip_rect.y - area_rect.y), special_flags = pygame.BLEND_SUB)
 
 		screen.blit(area_inverted, cursor_rect_area)
@@ -503,13 +499,13 @@ def draw_frame(screen, draw_surface):
 
 	pygame.display.flip()
 
+# Continually scans stdin and reads data into `draw_queue`
+INPUT_LOOP_JOB = Thread(target=input_loop, name="Read_STDIN", daemon=True)
 
 def main(): # block until completion
-	global SCREEN_SIZE
-
 	# INIT
 	pygame.init()
-	input_loop_job.start()
+	INPUT_LOOP_JOB.start()
 	clock = pygame.time.Clock()
 
 	if DISABLE_GRAPHICS:
@@ -524,7 +520,7 @@ def main(): # block until completion
 	# pygame.font.init()
 	# font = pygame.font.SysFont("Hack", 30)
 
-	screen = pygame.display.set_mode(SCREEN_SIZE, pygame.RESIZABLE)
+	screen = pygame.display.set_mode(IPC.Settings.SCREEN_SIZE, pygame.RESIZABLE)
 	screen.fill("white")
 
 	# We have the screen, and two surfaces. The draw surface is transformed into
@@ -539,15 +535,23 @@ def main(): # block until completion
 			if event.type == pygame.QUIT:
 				IPC.Signal.run = False
 			if event.type == pygame.KEYDOWN:
-				if event.key == pygame.K_ESCAPE:
+				if event.key == pygame.K_ESCAPE or event.key == pygame.K_q:
 					IPC.Signal.run = False
+				elif event.key == pygame.K_d:
+					IPC.Pen.should_draw = not IPC.Pen.should_draw
+				elif event.key == pygame.K_r:
+					IPC.Signal.reset_canvas = True
+				elif event.key == pygame.K_i:
+					IPC.Pen.interpolate = not IPC.Pen.interpolate
+				elif event.key == pygame.K_UP:
+					IPC.Pen.radius += 1
+				elif event.key == pygame.K_DOWN and IPC.Pen.radius > 1:
+					IPC.Pen.radius -= 1
 
 			if event.type == pygame.VIDEORESIZE: # user dragged corner or something
-				SCREEN_SIZE = (event.w, event.h)
-
 				print(f"Resizing to {event.w}x{event.h}")
-
-				pygame.display.set_mode(SCREEN_SIZE, pygame.RESIZABLE)
+				IPC.Settings.SCREEN_SIZE = (event.w, event.h)
+				pygame.display.set_mode(IPC.Settings.SCREEN_SIZE, pygame.RESIZABLE)
 
 		draw_frame(screen, draw_surface)
 
