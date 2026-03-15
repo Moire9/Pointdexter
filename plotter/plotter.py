@@ -49,7 +49,7 @@ class IPC:
 		should_draw = False
 		color = pygame.Color("#000000")
 		radius = 10
-		interpolate = False
+		interpolate = True
 
 	class Cal:
 		done = False # set to true once we calculate all variables such as beta
@@ -450,11 +450,6 @@ def draw_frame(screen, draw_surface):
 	while IPC.draw_queue.qsize():
 		draw_pos = IPC.draw_queue.get()
 		if IPC.Pen.should_draw:
-
-			if LAST_DRAW_LOCATION:
-				pygame.draw.line(draw_surface, IPC.Pen.color,
-                     LAST_DRAW_LOCATION, draw_pos, max(1, int(IPC.Pen.radius * 2)))
-
 			if IPC.Pen.interpolate and LAST_DRAW_LOCATION:
 				# Interpolate by drawing circles along the line connecting the two points
 				posx, posy = LAST_DRAW_LOCATION
@@ -463,16 +458,17 @@ def draw_frame(screen, draw_surface):
 				deltay = draw_pos[1] - posy
 
 				interpolate_length = sqrt(deltax * deltax + deltay * deltay)
-				# 1.5 chosen arbitrarily for smoothness; I don't know why the int call is needed
-				interpolation_count = int(interpolate_length * 5 // IPC.Pen.radius)
+				# interpolation factor chosen arbitrarily for smoothness
+				interpolation_count = int(interpolate_length * 5 / IPC.Pen.radius)
 
-				dx = deltax / interpolation_count
-				dy = deltay / interpolation_count
+				if interpolation_count > 0:
+					dx = deltax / interpolation_count
+					dy = deltay / interpolation_count
 
-				for i in range(interpolation_count):
-					pygame.draw.circle(draw_surface, IPC.Pen.color, (posx, posy), IPC.Pen.radius)
-					posx += dx
-					posy += dy
+					for i in range(interpolation_count):
+						pygame.draw.circle(draw_surface, IPC.Pen.color, (posx, posy), IPC.Pen.radius)
+						posx += dx
+						posy += dy
 
 			pygame.draw.circle(draw_surface, IPC.Pen.color, draw_pos, IPC.Pen.radius)
 
@@ -540,8 +536,10 @@ def main(): # block until completion
 			if event.type == pygame.QUIT:
 				IPC.Signal.run = False
 			if event.type == pygame.KEYDOWN:
-				if event.key == pygame.K_ESCAPE:
+				if event.key == pygame.K_ESCAPE or event.key == pygame.K_q:
 					IPC.Signal.run = False
+				elif event.key == pygame.K_d:
+					IPC.Pen.should_draw = not IPC.Pen.should_draw
 
 			if event.type == pygame.VIDEORESIZE: # user dragged corner or something
 				SCREEN_SIZE = (event.w, event.h)
