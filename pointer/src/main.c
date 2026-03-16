@@ -51,7 +51,6 @@ void main_loop() {
 	long flex2_sum = 0; // sum
 	int flex2_count = 0;
 	int flex2_moving_avg = 0; // average
-	int prev = 0;
 	// -----------------------------------------------------------------------------------
 
 	PWM_Init();
@@ -60,6 +59,7 @@ void main_loop() {
 
 	// ReSharper disable once CppDFAEndlessLoop
 	while (1) {
+		// int prev = 0;
 		LED_Set(0);
 		if (BTN0) imu_reset_offsets();
 
@@ -87,12 +87,13 @@ void main_loop() {
 		flex2_index = (flex2_index + 1) % N2; // increment circular index
 		if (flex2_count < N2) flex2_count++;  // increment count if less than N
 		int flex2_moving_avg = flex2_sum / flex2_count; // averaging
-		if (flex2_moving_avg > 2200 && prev < 2200) {
+		if (flex2_moving_avg > 2000){
 			printf("PENUP\r\n");
-		} else if (prev > 2200 && flex2_moving_avg < 2200){
+		}
+		if (flex2_moving_avg < 2000){
 			printf("PENDOWN\r\n");
 		}
-		prev = flex2_moving_avg;
+		// prev = flex2_moving_avg;
 		//------------------------------------------------------------------------------------
 
 		dist_history[idx] = distance_sensor_mm();
