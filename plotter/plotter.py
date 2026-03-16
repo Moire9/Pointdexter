@@ -188,9 +188,12 @@ def input_loop() -> None:
 		elif data.startswith("WEIGHT"):
 			print("Received command WEIGHT")
 			try:
-				IPC.Pen.radius = int(data[6:])
+				weight = int(data[6:])
 			except ValueError:
 				print(f"WARNING: Invalid number '{data[6:]}'")
+			if weight > 0:
+				IPC.Pen.radius = weight
+			else: print(f"WARNING: Cannot set weight to {weight}")
 		elif data[0] == ":":
 			split = data[1:].split(",")
 			if len(split) != 2:
@@ -541,7 +544,7 @@ def main(): # block until completion
 					IPC.Signal.run = False
 				elif event.key == pygame.K_d:
 					IPC.Pen.should_draw = not IPC.Pen.should_draw
-				elif event.key == pygame.K_r:
+				elif event.key == pygame.K_r or event.key == pygame.K_c:
 					IPC.Signal.reset_canvas = True
 				elif event.key == pygame.K_i:
 					IPC.Pen.interpolate = not IPC.Pen.interpolate
